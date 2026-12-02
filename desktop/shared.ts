@@ -1014,7 +1014,7 @@ export type XhsStatsImportResult = { file: string; added: number; updated: numbe
 
 export type XhsViewState = { url: string; title: string; loading: boolean; canGoBack: boolean; visible: boolean; error: string };
 /** 变现分组里固定嵌入的站点（闲鱼、16688、接码）：状态结构与小红书窗口一致，走 embed:* 通道、按 key 区分。 */
-export type EmbeddedSiteKey = 'xianyu' | 'site16688' | 'heroSms' | 'wechatMp';
+export type EmbeddedSiteKey = 'xianyu' | 'site16688' | 'heroSms' | 'wechatMp' | 'richdeep';
 export type EmbeddedViewState = XhsViewState;
 
 /* ── 变现 · HeroSMS 接码 API ───────────────────────────────────
@@ -1623,6 +1623,8 @@ export interface SydneyApi {
   setEmbeddedViewBounds(key: EmbeddedSiteKey, bounds: SiteViewBounds | null): Promise<void>;
   embeddedViewGo(key: EmbeddedSiteKey, action: 'back' | 'reload' | 'home'): Promise<EmbeddedViewState>;
   openEmbeddedInBrowser(key: EmbeddedSiteKey): Promise<void>;
+  richdeepAutomationStep(task: string, history: string[]): Promise<{ done: boolean; message: string }>;
+  richdeepAutomationStop(): Promise<void>;
   onEmbeddedViewChanged(key: EmbeddedSiteKey, callback: () => void): () => void;
   onChanged(callback: () => void): () => void;
   onWeWriteChanged(callback: () => void): () => void;

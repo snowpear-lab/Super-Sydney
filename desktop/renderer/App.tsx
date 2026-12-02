@@ -19,7 +19,7 @@ import { ToastStack, useToasts, type ToastOptions, type ToastTone } from './Toas
 import { useTheme } from './theme';
 import brandMark from '../assets/brand-mark.png?asset';
 
-type View = 'today' | 'review' | 'evolve' | 'links' | 'wewrite' | 'video' | 'xiaohongshu' | 'ops' | 'xianyu' | 'site16688' | 'heroSms' | 'site' | 'settings';
+type View = 'today' | 'review' | 'evolve' | 'links' | 'wewrite' | 'video' | 'xiaohongshu' | 'ops' | 'xianyu' | 'site16688' | 'heroSms' | 'site' | 'richdeep' | 'settings';
 
 const empty: AppState = {
   settings: { captureEnabled: false, capturePaused: false, codexCaptureEnabled: false, codexIncludeCli: false, claudeCaptureEnabled: false, claudeExtraRoots: [], llmEnabled: false, allowedApps: [], blockedApps: [], captureIntervalSeconds: 30, captureAllPending: false, vaultPath: '', screenCaptureEnabled: false, screenCaptureIntervalSeconds: 60, screenRetentionHours: 24, inputWatchEnabled: false, inputWatchPaths: [] },
@@ -30,7 +30,7 @@ const NAV: Array<{ group: string; items: Array<{ view: View; label: string; icon
   { group: '工作记录', items: [{ view: 'today', label: '今日工作', icon: 'today' }, { view: 'review', label: '待确认', icon: 'inbox' }] },
   { group: '成长', items: [{ view: 'evolve', label: '自我进化', icon: 'spark' }, { view: 'links', label: '链接收藏', icon: 'link' }] },
   { group: '内容', items: [{ view: 'wewrite', label: '公众号', icon: 'pen' }, { view: 'video', label: '视频工作台', icon: 'video' }, { view: 'xiaohongshu', label: '小红书', icon: 'note' }, { view: 'ops', label: '运营中控', icon: 'pulse' }] },
-  { group: '变现', items: [{ view: 'xianyu', label: '闲鱼', icon: 'tag' }, { view: 'site16688', label: '16688', icon: 'chart' }, { view: 'heroSms', label: '接码', icon: 'phone' }, { view: 'site', label: 'AI 代充', icon: 'card' }] }
+  { group: '变现', items: [{ view: 'xianyu', label: '闲鱼', icon: 'tag' }, { view: 'site16688', label: '16688', icon: 'chart' }, { view: 'heroSms', label: '接码', icon: 'phone' }, { view: 'site', label: 'AI 代充', icon: 'card' }, { view: 'richdeep', label: 'RichDeep', icon: 'chart' }] }
 ];
 
 const HEADERS: Record<Exclude<View, 'wewrite' | 'video' | 'xiaohongshu' | 'ops'>, { title: string; subtitle: string }> = {
@@ -42,6 +42,7 @@ const HEADERS: Record<Exclude<View, 'wewrite' | 'video' | 'xiaohongshu' | 'ops'>
   site16688: { title: '16688', subtitle: '16688 商家后台直接嵌在这里：首次使用在页面里登录，登录态只留在这个模块自己的会话里。' },
   heroSms: { title: '接码', subtitle: '通过 HeroSMS 官方开放 API 查余额、购买号码、接收验证码和管理激活；Key 只保存在系统安全存储。' },
   site: { title: 'AI 代充', subtitle: '把常用的代充 / 发卡站点都放进来：上面选站点，下面直接操作。站点开在它自己的会话里，应用只负责给它让出这块位置。' },
+  richdeep: { title: 'RichDeep', subtitle: '在这里使用 RichDeep，并通过自动化助手操作当前页面。' },
   settings: { title: '隐私与设置', subtitle: '采集范围、AI 对话监听和知识库位置。所有数据默认只保存在本机。' }
 };
 
@@ -55,7 +56,7 @@ function crumbsOf(view: View): string[] {
   return [];
 }
 
-const VIEWS: View[] = ['today', 'review', 'evolve', 'links', 'wewrite', 'video', 'xiaohongshu', 'ops', 'xianyu', 'site16688', 'heroSms', 'site', 'settings'];
+const VIEWS: View[] = ['today', 'review', 'evolve', 'links', 'wewrite', 'video', 'xiaohongshu', 'ops', 'xianyu', 'site16688', 'heroSms', 'site', 'richdeep', 'settings'];
 const VIEW_KEY = 'sydney.view';
 const SIDEBAR_KEY = 'sydney.sidebar';
 /** 窗口比这窄时侧边栏收成抽屉，从标题栏左上角的按钮打开。 */
@@ -194,6 +195,8 @@ export default function App() {
         privacy="页面由闲鱼提供，登录请在页面里扫码完成；应用不读它的 cookie，也不往页面里注入脚本。" />;
       case 'site16688': return <EmbeddedSitePanel siteKey="site16688" label="16688" overlay={hideWeb} covered={covered}
         privacy="页面由 16688 提供，登录请在页面里完成；应用不读它的 cookie，也不往页面里注入脚本，订单与账号问题以站点为准。" />;
+      case 'richdeep': return <EmbeddedSitePanel siteKey="richdeep" label="RichDeep" overlay={hideWeb} covered={covered}
+        privacy="登录请在页面里完成。启动自动化后，页面可见内容会发送给你配置的内容模型。" />;
       case 'heroSms': return <HeroSmsPanel active={name === view} notify={notifyAny} />;
       case 'site': return <SitePanel overlay={hideWeb} notify={notifyAny} />;
       default: return <TodayView state={state} mode={name} drafting={drafting} actions={actions} onCapture={capture} onManual={() => setManualOpen(true)} onNavigate={navigate} onSummary={summary} onBulkDone={bulkDone} />;

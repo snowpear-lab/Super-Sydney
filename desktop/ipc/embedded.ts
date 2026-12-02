@@ -2,6 +2,7 @@ import { ipcMain } from 'electron';
 import type { AppContext } from '../app-context';
 import type { EmbeddedSiteKey, SiteViewBounds } from '../shared';
 import { EMBEDDED_SITES, EmbeddedView, embeddedSite } from '../services/embedded-view';
+import { RichdeepAutomation } from '../services/richdeep-automation';
 
 /* ── 变现 · 固定嵌入的站点（闲鱼、16688 …） ───────────────────────
  * 每个站点一个 EmbeddedView，按 key 区分；渲染进程只报位置、发操作。
@@ -11,6 +12,7 @@ export function registerEmbeddedIpc(ctx: AppContext): { closeAll(): void; dispos
   const views = new Map<EmbeddedSiteKey, EmbeddedView>();
   for (const site of Object.values(EMBEDDED_SITES)) views.set(site.key, new EmbeddedView(ctx, site));
   const view = (key: unknown) => views.get(embeddedSite(key).key) as EmbeddedView;
+  const automation = new RichdeepAutomation(ctx, view('richdeep'));
 
   ipcMain.handle('embed:state', (_event, key: EmbeddedSiteKey) => view(key).state());
   ipcMain.handle('embed:open', (_event, key: EmbeddedSiteKey) => view(key).show());
@@ -18,6 +20,8 @@ export function registerEmbeddedIpc(ctx: AppContext): { closeAll(): void; dispos
   ipcMain.handle('embed:bounds', (_event, key: EmbeddedSiteKey, bounds: SiteViewBounds | null) => { view(key).setBounds(bounds); });
   ipcMain.handle('embed:go', (_event, key: EmbeddedSiteKey, action: 'back' | 'reload' | 'home') => view(key).go(action === 'back' || action === 'home' ? action : 'reload'));
   ipcMain.handle('embed:external', (_event, key: EmbeddedSiteKey) => { view(key).openExternal(); });
+  ipcMain.handle('richdeep:step', (_event, task: unknown, history: unknown) => automation.step(task, history));
+  ipcMain.handle('richdeep:stop', () => automation.stop());
 
   return {
     /** 只从窗口上拿下来，不销毁：页面登录状态和浏览位置都还在，界面重新打开时接着用。 */

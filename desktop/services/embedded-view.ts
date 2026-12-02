@@ -15,6 +15,10 @@ export type EmbeddedSiteConfig = {
  * hosts 里的域名（含子域）弹出的新窗口留在视图里打开，其它站点交给系统浏览器。
  */
 export const EMBEDDED_SITES: Record<EmbeddedSiteKey, EmbeddedSiteConfig> = {
+  richdeep: {
+    key: 'richdeep', label: 'RichDeep', partition: 'persist:sydney-richdeep', home: 'https://report.richdeep.cn/',
+    hosts: ['richdeep.cn']
+  },
   xianyu: {
     key: 'xianyu', label: '闲鱼', partition: 'persist:sydney-xianyu', home: 'https://www.goofish.com/',
     // 闲鱼的扫码登录、商品详情、支付依赖这几个阿里系域名。
@@ -120,6 +124,12 @@ export class EmbeddedView {
   openExternal(): void {
     const target = this.liveContents()?.getURL() || this.site.home;
     void openUrl(target);
+  }
+
+  automationContents() {
+    const contents = this.liveContents();
+    if (!this.attached || !contents || !isEmbeddedHost(this.site, contents.getURL())) throw new Error('请先打开 RichDeep 页面并等待加载完成');
+    return contents;
   }
 
   dispose(): void {
