@@ -1625,6 +1625,9 @@ export interface SydneyApi {
   openEmbeddedInBrowser(key: EmbeddedSiteKey): Promise<void>;
   richdeepAutomationStep(task: string, history: string[]): Promise<{ done: boolean; message: string }>;
   richdeepAutomationStop(): Promise<void>;
+  showRichdeepAssistant(): Promise<void>;
+  hideRichdeepAssistant(): Promise<void>;
+  toggleRichdeepAssistant(): Promise<boolean>;
   onEmbeddedViewChanged(key: EmbeddedSiteKey, callback: () => void): () => void;
   onChanged(callback: () => void): () => void;
   onWeWriteChanged(callback: () => void): () => void;

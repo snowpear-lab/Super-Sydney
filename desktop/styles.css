@@ -2673,21 +2673,6 @@ tr:hover td { background: var(--surface-soft); }
 .hero-sms-detail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
 .site-panel { display: grid; align-content: start; gap: 12px; }
-.richdeep-workspace { display: flex; gap: 10px; align-items: stretch; min-width: 0; }
-.richdeep-workspace > .site-stage { flex: 1; min-width: 0; }
-.richdeep-assistant { position: relative; flex: 0 0 48px; display: flex; flex-direction: column; align-items: center; }
-.richdeep-assistant.is-open { flex-basis: min(320px, 40%); align-items: stretch; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
-.richdeep-ball { width: 44px; height: 44px; flex: 0 0 44px; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--accent); color: white; cursor: pointer; }
-.richdeep-assistant.is-open .richdeep-ball { align-self: flex-end; margin: 10px 10px 0 0; }
-.richdeep-ball:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
-.richdeep-assistant-content { padding: 0 16px 16px; overflow: auto; }
-.richdeep-assistant-content h2 { margin: 0 0 6px; font-size: 17px; }
-.richdeep-assistant-content > p { color: var(--muted); font-size: 13px; }
-.richdeep-assistant-content label { display: block; margin: 20px 0 6px; font-weight: 600; font-size: 13px; }
-.richdeep-assistant-content textarea { width: 100%; resize: vertical; padding: 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--ink); font: inherit; }
-.richdeep-assistant-actions { margin-top: 10px; }
-.richdeep-log { margin-top: 16px; font-size: 13px; overflow-wrap: anywhere; }
-.richdeep-log p { margin: 8px 0; }
 .site-add-bar { display: grid; grid-template-columns: auto minmax(150px, .55fr) minmax(240px, 1fr) auto; align-items: center; gap: 8px; padding: 11px 14px; }
 .site-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; padding: 10px 14px; }
 .site-address { display: flex; flex: 1 1 560px; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }

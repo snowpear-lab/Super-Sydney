@@ -1,6 +1,6 @@
 {
   "name": "sydney-work-os",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "Sydney personal AI work OS desktop client",
   "author": "Sydney",
   "main": "out/main/main.js",
