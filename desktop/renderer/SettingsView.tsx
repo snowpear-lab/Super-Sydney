@@ -10,6 +10,7 @@ type Patch = Partial<Settings>;
 const SECTIONS = [
   { id: 'status', label: '系统状态', icon: 'pulse' },
   { id: 'appearance', label: '外观', icon: 'spark' },
+  { id: 'features', label: '功能显示', icon: 'sidebar' },
   { id: 'vault', label: '知识库', icon: 'book' },
   { id: 'activity', label: '活动记录', icon: 'window' },
   { id: 'ai', label: 'AI 对话采集', icon: 'bot' },
@@ -150,7 +151,7 @@ function NumberInput({ value, min, onCommit, suffix }: { value: number; min: num
   return <label className="number-input"><input className="input" type="number" min={min} value={draft} onChange={event => setDraft(event.target.value)} onBlur={commit} onKeyDown={event => { if (event.key === 'Enter') commit(); }} /><span>{suffix}</span></label>;
 }
 
-export function SettingsView({ state, onSetting, onChooseFiles, notify }: { state: AppState; onSetting: (patch: Patch) => Promise<void>; onChooseFiles: () => Promise<void>; notify: (message: string) => void }) {
+export function SettingsView({ state, onSetting, onChooseFiles, notify, navigation, hiddenViews, onViewVisible }: { state: AppState; onSetting: (patch: Patch) => Promise<void>; onChooseFiles: () => Promise<void>; notify: (message: string) => void; navigation: Array<{ group: string; items: Array<{ view: string; label: string }> }>; hiddenViews: string[]; onViewVisible: (view: string, visible: boolean) => void }) {
   const settings = state.settings;
   const [active, setActive] = useState<SettingsSection>(initialSection);
   const visited = useVisited(active);
@@ -215,6 +216,16 @@ export function SettingsView({ state, onSetting, onChooseFiles, notify }: { stat
             try { localStorage.setItem('sydney.palette', item.id); } catch { /* 只影响下次启动的默认值 */ }
           }}><i style={{ background: item.color }} /><span>{item.label}</span></button>)}
         </div>
+      </section>
+      </SettingsPage>
+
+      <SettingsPage id="features" active={active} visited={visited}>
+      <section className="set-card">
+        <header><Icon name="sidebar" size={18} /><div><h2>功能显示</h2><p>选择侧边栏中显示的功能。隐藏只影响入口，不会删除数据或停止后台任务；设置入口始终显示。</p></div></header>
+        {navigation.map(group => <div key={group.group}>
+          {group.items.map(item => <Row key={item.view} title={item.label} description={group.group}
+            control={<Switch label={`显示${item.label}`} checked={!hiddenViews.includes(item.view)} onChange={visible => onViewVisible(item.view, visible)} />} />)}
+        </div>)}
       </section>
       </SettingsPage>
 

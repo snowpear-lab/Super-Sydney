@@ -71,7 +71,7 @@ export function formatReleaseNotes(notes: UpdateInfo['releaseNotes']): string {
   return htmlToReadableText(notes);
 }
 
-export type UpdateBackend = Pick<AppUpdater, 'autoDownload' | 'autoInstallOnAppQuit' | 'autoRunAppAfterInstall' | 'allowDowngrade' | 'allowPrerelease' | 'on' | 'removeListener' | 'checkForUpdates' | 'downloadUpdate' | 'quitAndInstall'>;
+export type UpdateBackend = Pick<AppUpdater, 'autoDownload' | 'autoInstallOnAppQuit' | 'autoRunAppAfterInstall' | 'allowDowngrade' | 'allowPrerelease' | 'disableDifferentialDownload' | 'on' | 'removeListener' | 'checkForUpdates' | 'downloadUpdate' | 'quitAndInstall'>;
 
 export class AppUpdateService {
   private readonly updater: UpdateBackend;
@@ -100,6 +100,7 @@ export class AppUpdateService {
     updater.autoRunAppAfterInstall = true;
     updater.allowPrerelease = false;
     updater.allowDowngrade = false;
+    updater.disableDifferentialDownload = true;
     updater.on('update-available', this.available);
     updater.on('update-not-available', this.notAvailable);
     updater.on('download-progress', this.progress);

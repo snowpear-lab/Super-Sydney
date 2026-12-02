@@ -29,8 +29,8 @@ const empty: AppState = {
 const NAV: Array<{ group: string; items: Array<{ view: View; label: string; icon: IconName }> }> = [
   { group: '工作记录', items: [{ view: 'today', label: '今日工作', icon: 'today' }, { view: 'review', label: '待确认', icon: 'inbox' }] },
   { group: '成长', items: [{ view: 'evolve', label: '自我进化', icon: 'spark' }, { view: 'links', label: '链接收藏', icon: 'link' }] },
-  { group: '内容', items: [{ view: 'wewrite', label: '公众号', icon: 'pen' }, { view: 'video', label: '视频工作台', icon: 'video' }, { view: 'xiaohongshu', label: '小红书', icon: 'note' }, { view: 'ops', label: '运营中控', icon: 'pulse' }] },
-  { group: '变现', items: [{ view: 'xianyu', label: '闲鱼', icon: 'tag' }, { view: 'site16688', label: '16688', icon: 'chart' }, { view: 'heroSms', label: '接码', icon: 'phone' }, { view: 'site', label: 'AI 代充', icon: 'card' }, { view: 'richdeep', label: 'RichDeep', icon: 'chart' }] }
+  { group: '内容', items: [{ view: 'wewrite', label: '公众号', icon: 'pen' }, { view: 'video', label: '视频工作台', icon: 'video' }, { view: 'xiaohongshu', label: '小红书', icon: 'note' }, { view: 'ops', label: '运营中控', icon: 'pulse' }, { view: 'richdeep', label: 'RichDeep', icon: 'chart' }] },
+  { group: '变现', items: [{ view: 'xianyu', label: '闲鱼', icon: 'tag' }, { view: 'site16688', label: '16688', icon: 'chart' }, { view: 'heroSms', label: '接码', icon: 'phone' }, { view: 'site', label: 'AI 代充', icon: 'card' }] }
 ];
 
 const HEADERS: Record<Exclude<View, 'wewrite' | 'video' | 'xiaohongshu' | 'ops'>, { title: string; subtitle: string }> = {
@@ -59,6 +59,14 @@ function crumbsOf(view: View): string[] {
 const VIEWS: View[] = ['today', 'review', 'evolve', 'links', 'wewrite', 'video', 'xiaohongshu', 'ops', 'xianyu', 'site16688', 'heroSms', 'site', 'richdeep', 'settings'];
 const VIEW_KEY = 'sydney.view';
 const SIDEBAR_KEY = 'sydney.sidebar';
+const HIDDEN_VIEWS_KEY = 'sydney.hiddenViews';
+
+function initialHiddenViews(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(HIDDEN_VIEWS_KEY) || '[]');
+    return Array.isArray(saved) ? saved.filter((item): item is string => typeof item === 'string') : [];
+  } catch { return []; }
+}
 /** 窗口比这窄时侧边栏收成抽屉，从标题栏左上角的按钮打开。 */
 const DRAWER_QUERY = '(max-width: 1100px)';
 
@@ -66,7 +74,7 @@ const DRAWER_QUERY = '(max-width: 1100px)';
 function initialView(): View {
   try {
     const saved = localStorage.getItem(VIEW_KEY) as View | null;
-    if (saved && VIEWS.includes(saved)) return saved;
+    if (saved && VIEWS.includes(saved)) return initialHiddenViews().includes(saved) ? 'settings' : saved;
   } catch { /* 读不到就从今日工作开始 */ }
   return 'today';
 }
@@ -96,6 +104,7 @@ function greeting(): string {
 export default function App() {
   const [state, setState] = useState<AppState>(empty);
   const [view, setView] = useState<View>(initialView);
+  const [hiddenViews, setHiddenViews] = useState<string[]>(initialHiddenViews);
   // 进过的模块都留着不卸载，只是隐藏：切走时正在跑的生成、表单里没存的内容、子页签都原样保留。
   const mounted = useVisited(view);
   const scrollByView = useRef<Partial<Record<View, number>>>({});
@@ -129,6 +138,13 @@ export default function App() {
   useEffect(() => { try { localStorage.setItem(SIDEBAR_KEY, collapsed ? 'collapsed' : 'expanded'); } catch { /* 下次启动展开 */ } }, [collapsed]);
   useEffect(() => { if (!narrow) setDrawerOpen(false); }, [narrow]);
   const navigate = useCallback((next: View) => { setView(next); setDrawerOpen(false); }, []);
+  const setViewVisible = (name: string, visible: boolean) => {
+    setHiddenViews(previous => {
+      const next = visible ? previous.filter(item => item !== name) : [...new Set([...previous, name])];
+      try { localStorage.setItem(HIDDEN_VIEWS_KEY, JSON.stringify(next)); } catch { /* 本次会话仍然生效 */ }
+      return next;
+    });
+  };
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -184,7 +200,7 @@ export default function App() {
   const renderView = (name: View) => {
     const hideWeb = covered || name !== view;
     switch (name) {
-      case 'settings': return <SettingsView state={state} onSetting={setting} onChooseFiles={chooseFiles} notify={notifyAny} />;
+      case 'settings': return <SettingsView state={state} onSetting={setting} onChooseFiles={chooseFiles} notify={notifyAny} navigation={NAV} hiddenViews={hiddenViews} onViewVisible={setViewVisible} />;
       case 'evolve': return <EvolutionPanel notify={notifyAny} />;
       case 'links': return <LinksPanel notify={notifyAny} />;
       case 'wewrite': return <WeWritePanel notify={notifyAny} overlay={hideWeb} />;
@@ -217,7 +233,7 @@ export default function App() {
           onClick={() => narrow ? setDrawerOpen(false) : setCollapsed(value => !value)}><Icon name={narrow ? 'x' : 'sidebar'} size={16} /></button>
       </div>
       <nav className="nav" aria-label="主导航">
-        {NAV.map(group => <div key={group.group} className="nav-group">
+        {NAV.map(group => ({ ...group, items: group.items.filter(item => !hiddenViews.includes(item.view)) })).filter(group => group.items.length > 0).map(group => <div key={group.group} className="nav-group">
           <span className="nav-group-label" aria-hidden={rail || undefined}>{group.group}</span>
           {group.items.map(item => <button key={item.view} className={`nav-item ${view === item.view ? 'active' : ''}`} aria-current={view === item.view ? 'page' : undefined} aria-label={rail ? item.label : undefined}
             title={rail ? item.view === 'review' && pendingCount ? `${item.label}（${pendingCount} 条）` : item.label : undefined} onClick={() => navigate(item.view)}>

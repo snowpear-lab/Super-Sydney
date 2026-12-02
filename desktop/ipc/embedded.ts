@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron';
+import { ipcMain, net } from 'electron';
 import type { AppContext } from '../app-context';
 import type { EmbeddedSiteKey, SiteViewBounds } from '../shared';
 import { EMBEDDED_SITES, EmbeddedView, embeddedSite } from '../services/embedded-view';
@@ -12,7 +12,7 @@ export function registerEmbeddedIpc(ctx: AppContext): { closeAll(): void; dispos
   const views = new Map<EmbeddedSiteKey, EmbeddedView>();
   for (const site of Object.values(EMBEDDED_SITES)) views.set(site.key, new EmbeddedView(ctx, site));
   const view = (key: unknown) => views.get(embeddedSite(key).key) as EmbeddedView;
-  const automation = new RichdeepAutomation(ctx, view('richdeep'));
+  const automation = new RichdeepAutomation(ctx, view('richdeep'), (input, init) => net.fetch(input as string, init));
 
   ipcMain.handle('embed:state', (_event, key: EmbeddedSiteKey) => view(key).state());
   ipcMain.handle('embed:open', (_event, key: EmbeddedSiteKey) => view(key).show());

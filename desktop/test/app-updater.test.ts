@@ -16,6 +16,7 @@ class FakeUpdater extends EventEmitter {
   autoRunAppAfterInstall = false;
   allowPrerelease = true;
   allowDowngrade = true;
+  disableDifferentialDownload = false;
   checks = 0;
   downloads = 0;
   installs: Array<[boolean | undefined, boolean | undefined]> = [];
@@ -50,6 +51,7 @@ test('发现更新只提醒，不自动下载或在普通退出时安装', async
   assert.equal(backend.autoRunAppAfterInstall, true);
   assert.equal(backend.allowPrerelease, false);
   assert.equal(backend.allowDowngrade, false);
+  assert.equal(backend.disableDifferentialDownload, true);
   const state = await service.check();
   assert.equal(state.status, 'available');
   assert.equal(state.currentVersion, '0.1.5');
@@ -291,4 +293,12 @@ test('NSIS 安装脚本在 customInstall 中直接拉起主程序 exe，避免�
   const nshPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'build', 'installer.nsh');
   const content = fs.readFileSync(nshPath, 'utf8');
   assert.match(content, /!macro\s+customInstall[\s\S]*?StrCpy\s+\$launchLink\s+"\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}"[\s\S]*?!macroend/);
+});
+
+test('NSIS 安装脚本在更新时重写已有快捷方式并刷新 Windows 图标缓存', () => {
+  const nshPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'build', 'installer.nsh');
+  const content = fs.readFileSync(nshPath, 'utf8');
+  assert.match(content, /FileExists\} "\$newStartMenuLink"[\s\S]*?CreateShortCut "\$newStartMenuLink" "\$appExe"[\s\S]*?SetLnkAUMI "\$newStartMenuLink"/);
+  assert.match(content, /FileExists\} "\$newDesktopLink"[\s\S]*?CreateShortCut "\$newDesktopLink" "\$appExe"[\s\S]*?SetLnkAUMI "\$newDesktopLink"/);
+  assert.match(content, /SHChangeNotify/);
 });

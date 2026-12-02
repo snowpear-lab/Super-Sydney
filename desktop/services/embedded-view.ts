@@ -128,7 +128,8 @@ export class EmbeddedView {
 
   automationContents() {
     const contents = this.liveContents();
-    if (!this.attached || !contents || !isEmbeddedHost(this.site, contents.getURL())) throw new Error('请先打开 RichDeep 页面并等待加载完成');
+    if (!this.attached || !contents) throw new Error('请先打开 RichDeep 页面并等待加载完成');
+    if (!contents.isLoadingMainFrame() && !isEmbeddedHost(this.site, contents.getURL())) throw new Error('当前页面不属于 RichDeep，无法继续自动操作');
     return contents;
   }
 
