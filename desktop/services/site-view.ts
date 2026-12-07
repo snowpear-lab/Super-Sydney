@@ -152,6 +152,14 @@ export class SiteView {
     if (target) void openUrl(target);
   }
 
+  automationContents(): WebContents {
+    const active = this.activeSite();
+    const contents = this.liveContents(active?.id);
+    if (!active || this.attachedId !== active.id || !contents) throw new Error('请先打开代充站点并等待页面加载');
+    if (!contents.isLoadingMainFrame() && siteHost(contents.getURL()) !== siteHost(active.url)) throw new Error('当前页面不属于所选站点，请返回站点后重试');
+    return contents;
+  }
+
   dispose(): void {
     for (const running of this.live.values()) this.closeView(running.view);
     this.live.clear();

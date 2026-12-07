@@ -1,6 +1,6 @@
 import type { AppContext } from '../app-context';
 import { parseJsonObject, requestChatContent } from './llm-json.ts';
-import type { EmbeddedView } from './embedded-view';
+import type { WebContents } from 'electron';
 
 const SNAPSHOT = `(() => {
   const visible = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
@@ -25,13 +25,13 @@ export class RichdeepAutomation {
   private generation = 0;
   private busy = false;
   private readonly ctx: AppContext;
-  private readonly view: EmbeddedView;
+  private readonly view: { automationContents(): WebContents };
   private readonly fetchImpl: typeof fetch;
   private readonly request: typeof requestChatContent;
 
   constructor(
     ctx: AppContext,
-    view: EmbeddedView,
+    view: { automationContents(): WebContents },
     fetchImpl: typeof fetch,
     request: typeof requestChatContent = requestChatContent
   ) {

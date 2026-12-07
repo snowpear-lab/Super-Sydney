@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { SiteEntry, SiteModuleState } from '../shared';
-import { ConfirmButton, Icon, readableError, visibleStageBounds } from './ui';
+import type { AiRechargeField, AiRechargeForm, AiRechargeFormDraft, AiRechargeState, AiRechargeSubmission, AiRechargeTemplate, SiteEntry, SiteModuleState } from '../shared';
+import { ConfirmButton, Icon, KeepAlive, Modal, readableError, useVisited, visibleStageBounds } from './ui';
 
 /**
  * 变现 · 站点模块（AI 代充）。
@@ -18,11 +18,34 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
   const [editName, setEditName] = useState('');
   const [editUrl, setEditUrl] = useState('');
   const [error, setError] = useState('');
+  const [tab, setTab] = useState<'sites' | 'intake'>(() => localStorage.getItem('sydney:site-tab') === 'intake' ? 'intake' : 'sites');
+  const visited = useVisited(tab);
+  const [recharge, setRecharge] = useState<AiRechargeState | null>(null);
+  const [rechargeError, setRechargeError] = useState('');
+  const [apiBaseUrl, setApiBaseUrl] = useState('');
+  const [apiToken, setApiToken] = useState('');
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [formDraft, setFormDraft] = useState(defaultFormDraft);
+  const [editingSlug, setEditingSlug] = useState<string | null>(null);
+  const [editingTemplateId, setEditingTemplateId] = useState<number | null>(null);
+  const [savingForm, setSavingForm] = useState(false);
+  const [selectedSubmission, setSelectedSubmission] = useState<AiRechargeSubmission | null>(null);
+  const [orderSubmission, setOrderSubmission] = useState<AiRechargeSubmission | null>(null);
+  const [automationBusy, setAutomationBusy] = useState(false);
+  const [automationStatus, setAutomationStatus] = useState('');
+  const [automationInstruction, setAutomationInstruction] = useState('');
+  const automationRun = useRef(0);
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
+  const builderRef = useRef<HTMLFormElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const selectedForm = recharge?.forms.find(form => form.slug === selectedSlug) ?? null;
+  const viewingSubmission = Boolean(selectedSubmission);
 
   const sites = state?.sites ?? [];
   const active = sites.find(site => site.id === state?.activeId) ?? null;
   const configured = Boolean(active);
+
+  useEffect(() => { localStorage.setItem('sydney:site-tab', tab); }, [tab]);
 
   useEffect(() => {
     let alive = true;
@@ -35,6 +58,31 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
     return () => { alive = false; off(); };
   }, []);
 
+  useEffect(() => {
+    let alive = true;
+    const pull = async () => {
+      try {
+        const next = await window.sydney.getAiRechargeState();
+        if (!alive) return;
+        setRecharge(next);
+        setApiBaseUrl(next.config.apiBaseUrl);
+      } catch (problem) {
+        if (alive) setRechargeError(readableError(problem));
+      }
+    };
+    void pull();
+    return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'intake' || savingForm || savingConfig || viewingSubmission || !recharge?.config.apiBaseUrl || !recharge.config.tokenConfigured) return;
+    let alive = true;
+    const timer = window.setInterval(() => {
+      void window.sydney.getAiRechargeState().then(next => { if (alive) setRecharge(next); }).catch(() => undefined);
+    }, 15000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [tab, savingForm, savingConfig, viewingSubmission, recharge?.config.apiBaseUrl, recharge?.config.tokenConfigured]);
+
   // 只在当前站点（或它的问题地址）变了之后回填输入框，不在每次状态刷新时覆盖正在输入的内容。
   useEffect(() => {
     setEditName(active?.name ?? '');
@@ -46,7 +94,7 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
   }, []);
 
   useEffect(() => {
-    if (!configured || overlay) {
+    if (!configured || overlay || tab !== 'sites') {
       void window.sydney.closeSiteModule();
       return;
     }
@@ -64,7 +112,7 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
       window.removeEventListener('scroll', report, true);
       void window.sydney.closeSiteModule();
     };
-  }, [configured, overlay, readStage]);
+  }, [configured, overlay, readStage, tab]);
 
   const apply = (next: SiteModuleState) => { setState(next); setError(''); };
   const failed = (problem: unknown) => setError(readableError(problem));
@@ -109,7 +157,252 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
     void window.sydney.siteModuleGo(action).then(apply).catch(failed);
   };
 
+  const refreshRecharge = async () => {
+    try {
+      setRecharge(await window.sydney.getAiRechargeState());
+      setRechargeError('');
+    } catch (problem) {
+      setRechargeError(readableError(problem));
+    }
+  };
+
+  const saveRechargeConfig = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSavingConfig(true);
+    setRechargeError('');
+    try {
+      const next = await window.sydney.saveAiRechargeConfig({ apiBaseUrl, token: apiToken });
+      if (next.config.apiBaseUrl !== recharge?.config.apiBaseUrl) {
+        setSelectedSlug(null);
+        setSelectedSubmission(null);
+        resetBuilder();
+      }
+      setRecharge(next);
+      setApiBaseUrl(next.config.apiBaseUrl);
+      setApiToken('');
+      notify('云端配置已保存');
+    } catch (problem) {
+      setRechargeError(readableError(problem));
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const resetBuilder = () => {
+    setEditingSlug(null);
+    setEditingTemplateId(null);
+    setFormDraft(defaultFormDraft());
+  };
+
+  const editForm = (form: AiRechargeForm) => {
+    setEditingSlug(form.slug);
+    setEditingTemplateId(null);
+    setSelectedSlug(form.slug);
+    setFormDraft({ title: form.title, description: form.description, announcement: form.announcement, announcement_images: [...form.announcement_images], fields: form.fields });
+    setRechargeError('');
+    builderRef.current?.querySelector('input')?.focus();
+  };
+
+  const normalizedDraft = () => ({
+    title: formDraft.title.trim(),
+    description: formDraft.description.trim(),
+    announcement: formDraft.announcement.trim(),
+    announcement_images: formDraft.announcement_images,
+    fields: formDraft.fields.map(field => ({ ...field, label: field.label.trim(), options: field.options.map(option => option.trim()).filter(Boolean) }))
+  });
+
+  const loadTemplate = (template: AiRechargeTemplate) => {
+    setEditingSlug(null);
+    setEditingTemplateId(template.id);
+    setFormDraft({ title: template.title, description: template.description, announcement: template.announcement, announcement_images: [...template.announcement_images], fields: template.fields.map(field => ({ ...field, options: [...field.options] })) });
+    setRechargeError('');
+    builderRef.current?.querySelector('input')?.focus();
+  };
+
+  const addAnnouncementImage = async () => {
+    try {
+      const image = await window.sydney.chooseAiRechargeAnnouncementImage();
+      if (image) setFormDraft(current => ({ ...current, announcement_images: [...current.announcement_images, image].slice(0, 3) }));
+    } catch (problem) {
+      setRechargeError(readableError(problem));
+    }
+  };
+
+  const saveTemplate = async (replace: boolean) => {
+    if (savingForm || !builderRef.current?.reportValidity()) return;
+    setSavingForm(true);
+    setRechargeError('');
+    try {
+      const saved = await window.sydney.saveAiRechargeTemplate(normalizedDraft(), replace ? editingTemplateId ?? undefined : undefined);
+      setRecharge(current => current && ({
+        ...current,
+        templates: [saved, ...current.templates.filter(template => template.id !== saved.id)]
+      }));
+      setEditingTemplateId(saved.id);
+      notify(replace ? '模板已更新' : '模板已保存');
+    } catch (problem) {
+      setRechargeError(readableError(problem));
+    } finally {
+      setSavingForm(false);
+    }
+  };
+
+  const removeTemplate = async (id: number) => {
+    setSavingForm(true);
+    try {
+      await window.sydney.deleteAiRechargeTemplate(id);
+      setRecharge(current => current && ({ ...current, templates: current.templates.filter(template => template.id !== id) }));
+      if (editingTemplateId === id) setEditingTemplateId(null);
+      notify('模板已删除');
+    } catch (problem) {
+      setRechargeError(readableError(problem));
+    } finally {
+      setSavingForm(false);
+    }
+  };
+
+  const saveForm = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (savingForm) return;
+    setSavingForm(true);
+    setRechargeError('');
+    try {
+      const draft = normalizedDraft();
+      const saved = editingSlug
+        ? await window.sydney.updateAiRechargeForm(editingSlug, draft)
+        : await window.sydney.createAiRechargeForm(draft);
+      setRecharge(current => current && ({
+        ...current,
+        forms: editingSlug ? current.forms.map(form => form.slug === saved.slug ? saved : form) : [saved, ...current.forms]
+      }));
+      setSelectedSlug(saved.slug);
+      resetBuilder();
+      notify(editingSlug ? '表单已保存，原链接已更新' : '分享表单已生成');
+    } catch (problem) {
+      setRechargeError(readableError(problem));
+    } finally {
+      setSavingForm(false);
+    }
+  };
+
+  const saveSubmission = async (submission: AiRechargeSubmission, answers: Record<string, string>) => {
+    const saved = await window.sydney.updateAiRechargeSubmission(submission.formSlug, submission.id, answers);
+    setRecharge(current => current && ({
+      ...current,
+      submissions: current.submissions.map(item => item.id === saved.id && item.formSlug === saved.formSlug ? saved : item)
+    }));
+    setSelectedSubmission(saved);
+    notify('提交记录已保存');
+  };
+
+  const closeSubmission = useCallback(() => setSelectedSubmission(null), []);
+
+  const openSubmissionSite = async (siteId: string, submission: AiRechargeSubmission) => {
+    try {
+      apply(await window.sydney.activateSiteModule(siteId));
+      setOrderSubmission(submission);
+      setSelectedSubmission(null);
+      setTab('sites');
+    } catch (problem) {
+      setRechargeError(readableError(problem));
+    }
+  };
+
+  const stopAutomation = () => {
+    automationRun.current += 1;
+    void window.sydney.stopSiteAutomation();
+    setAutomationBusy(false);
+    setAutomationStatus('已停止智能填写');
+  };
+
+  const fillSubmission = async () => {
+    if (!orderSubmission || automationBusy) return;
+    const task = `根据客户提交的信息，在当前代充站点查找对应商品：提取客户提供的产品名称、套餐和时长，使用页面上的搜索或商品分类查找，并核对商品名称和规格。只选择与客户要求明确匹配的商品；如果信息不足、存在多个可能的商品或找不到匹配项，停止并说明，不要猜测。进入对应商品页面后，根据字段名称填写客户信息；无法确定字段时停止并说明。填写完成后停在提交订单前，不要点击下单或支付。客户信息：${JSON.stringify(orderSubmission.answers)}。字段名称：${JSON.stringify(orderSubmission.fieldLabels)}。补充要求：${automationInstruction}`;
+    if (task.length > 4000) {
+      setAutomationStatus('提交信息过长，无法一次发送给内容模型，请先精简信息。');
+      return;
+    }
+    const run = ++automationRun.current;
+    const history: string[] = [];
+    setAutomationBusy(true);
+    setAutomationStatus('正在识别页面…');
+    try {
+      for (let step = 0; step < 20 && run === automationRun.current; step += 1) {
+        const result = await window.sydney.siteAutomationStep(task, history);
+        if (run !== automationRun.current) return;
+        history.push(result.message);
+        setAutomationStatus(result.message);
+        if (result.done) return;
+      }
+      if (run === automationRun.current) setAutomationStatus('已达到本次操作步数上限，请检查页面后继续。');
+    } catch (problem) {
+      if (run === automationRun.current) setAutomationStatus(readableError(problem));
+    } finally {
+      if (run === automationRun.current) setAutomationBusy(false);
+    }
+  };
+
+  const copyShareUrl = async (url: string, message = '分享链接已复制') => {
+    try {
+      await navigator.clipboard.writeText(url);
+      notify(message);
+    } catch (problem) {
+      setRechargeError(readableError(problem));
+    }
+  };
+
+  const removeForm = async (form: AiRechargeForm) => {
+    try {
+      setRecharge(await window.sydney.deleteAiRechargeForm(form.slug));
+      if (selectedSlug === form.slug) setSelectedSlug(null);
+      if (editingSlug === form.slug) resetBuilder();
+      notify('表单已删除');
+    } catch (problem) {
+      setRechargeError(readableError(problem));
+    }
+  };
+
   return <section className="site-panel" aria-label="AI 代充">
+    <div className="site-module-tabs" role="tablist" aria-label="AI 代充功能">
+      <button type="button" className={`site-module-tab ${tab === 'sites' ? 'is-active' : ''}`} role="tab" aria-selected={tab === 'sites'} onClick={() => setTab('sites')}><Icon name="card" size={15} />代充站点</button>
+      <button type="button" className={`site-module-tab ${tab === 'intake' ? 'is-active' : ''}`} role="tab" aria-selected={tab === 'intake'} onClick={() => setTab('intake')}><Icon name="plus" size={15} />信息收集</button>
+    </div>
+    {visited.includes('intake') && <KeepAlive show={tab === 'intake'}><RechargeIntakePanel
+      state={recharge}
+      error={rechargeError}
+      apiBaseUrl={apiBaseUrl}
+      apiToken={apiToken}
+      savingConfig={savingConfig}
+      formDraft={formDraft}
+      savingForm={savingForm}
+      editingSlug={editingSlug}
+      editingTemplateId={editingTemplateId}
+      builderRef={builderRef}
+      selectedForm={selectedForm}
+      selectedSubmission={selectedSubmission}
+      onApiBaseUrl={setApiBaseUrl}
+      onApiToken={setApiToken}
+      onSaveConfig={saveRechargeConfig}
+      onRefresh={() => void refreshRecharge()}
+      onFormDraft={setFormDraft}
+      onSaveForm={saveForm}
+      onEditForm={editForm}
+      onCancelEdit={resetBuilder}
+      onAddAnnouncementImage={addAnnouncementImage}
+      onLoadTemplate={loadTemplate}
+      onSaveTemplate={saveTemplate}
+      onRemoveTemplate={removeTemplate}
+      onCopy={url => void copyShareUrl(url)}
+      onSelectForm={form => setSelectedSlug(form.slug)}
+      onSelectSubmission={setSelectedSubmission}
+      onRemoveForm={form => void removeForm(form)}
+      onCloseSubmission={closeSubmission}
+      onSaveSubmission={saveSubmission}
+      sites={sites}
+      activeSiteId={state?.activeId ?? ''}
+      onOpenSubmissionSite={openSubmissionSite}
+    /></KeepAlive>}
+    {visited.includes('sites') && <KeepAlive show={tab === 'sites'}>
     <form className="site-add-bar" onSubmit={addSite}>
       <span className="site-add-label">添加站点</span>
       <input className="input site-add-name" value={newName} onChange={event => setNewName(event.target.value)} placeholder="名称（留空按域名）" aria-label="新站点名称" />
@@ -139,6 +432,20 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
       </div>
     </div>}
     {(error || state?.error) && <p className="site-error" role="alert"><Icon name="alert" size={14} /><span>{error || state?.error}</span></p>}
+    {orderSubmission && <div className="panel">
+      <header className="panel-head"><div><h2>当前提交 #{orderSubmission.id}</h2><p>智能填写会将客户信息和当前页面内容发送给设置中的内容模型，查找匹配的商品并填写信息。</p></div><button type="button" className="button button-quiet button-small" onClick={() => { if (automationBusy) stopAutomation(); setOrderSubmission(null); }}>收起</button></header>
+      <div className="panel-body">
+        <label className="field"><span>填写要求（选填）</span><input className="input" value={automationInstruction} maxLength={500} disabled={automationBusy} onChange={event => setAutomationInstruction(event.target.value)} placeholder="例如：选择月付套餐" /></label>
+        <div className="recharge-form-actions">
+          {automationBusy ? <button type="button" className="button button-secondary" onClick={stopAutomation}>停止填写</button> : <button type="button" className="button button-primary" onClick={() => void fillSubmission()}>AI 智能填写</button>}
+          {automationStatus && <span role="status">{automationStatus}</span>}
+        </div>
+        {Object.entries(orderSubmission.answers).map(([key, value]) => <div className="recharge-detail-item" key={key}>
+          <span>{orderSubmission.fieldLabels[key] || key}</span>
+          <p>{value || '未填写'} {value && <button type="button" className="button button-quiet button-small" onClick={() => void copyShareUrl(value, '信息已复制')}>复制</button>}</p>
+        </div>)}
+      </div>
+    </div>}
     {active && <p className="site-meta">
       <span>当前页面</span>
       <strong>{state?.title || state?.currentUrl || '正在打开…'}</strong>
@@ -155,15 +462,242 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
           <ul className="site-notes">
             <li>同一时刻只显示一个站点：用上面那个下拉框切换，已经打开过的站点切回来是原样，不重新加载。</li>
             <li>站点是第三方页面：它自己打开的支付页、客服链接会交给系统浏览器处理。</li>
-            <li>应用不读站点的 cookie，也不往页面里注入脚本；采集与截屏都不会碰这些页面。</li>
+            <li>登录态留在站点会话里；使用智能填写时，应用会读取和操作当前站点页面。</li>
           </ul>
         </div>}
     </div>
     <p className="site-privacy">站点内容由第三方提供，应用只负责给它让出这块位置，订单与账号问题以站点为准。</p>
+    </KeepAlive>}
   </section>;
 }
 
 /** 站点的 id 只是列表里的身份，界面生成即可；crypto.randomUUID 在 file:// 下也可用，兜底只是保险。 */
 function newId(): string {
   return globalThis.crypto?.randomUUID?.() ?? `site-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function defaultFormDraft(): AiRechargeFormDraft {
+  return {
+    title: 'AI 代充信息登记',
+    description: '请填写需要代充的信息，提交后我们会按表单内容处理。',
+    announcement: '',
+    announcement_images: [],
+    fields: [
+      { id: 'contact', label: '称呼或联系方式', type: 'text', required: true, options: [] },
+      { id: 'platform', label: '需要充值的平台或产品', type: 'text', required: true, options: [] },
+      { id: 'account', label: '账号、链接或订单信息', type: 'textarea', required: true, options: [] },
+      { id: 'note', label: '补充说明', type: 'textarea', required: false, options: [] }
+    ]
+  };
+}
+
+function newField(): AiRechargeField {
+  return { id: `field_${newId()}`, label: '新字段', type: 'text', required: false, options: [] };
+}
+
+function RechargeIntakePanel(props: {
+  state: AiRechargeState | null;
+  error: string;
+  apiBaseUrl: string;
+  apiToken: string;
+  savingConfig: boolean;
+  formDraft: AiRechargeFormDraft;
+  savingForm: boolean;
+  editingSlug: string | null;
+  editingTemplateId: number | null;
+  builderRef: React.RefObject<HTMLFormElement | null>;
+  selectedForm: AiRechargeForm | null;
+  selectedSubmission: AiRechargeSubmission | null;
+  onApiBaseUrl: (value: string) => void;
+  onApiToken: (value: string) => void;
+  onSaveConfig: (event: React.FormEvent) => void;
+  onRefresh: () => void;
+  onFormDraft: (next: AiRechargeFormDraft) => void;
+  onSaveForm: (event: React.FormEvent) => void;
+  onEditForm: (form: AiRechargeForm) => void;
+  onCancelEdit: () => void;
+  onAddAnnouncementImage: () => void;
+  onLoadTemplate: (template: AiRechargeTemplate) => void;
+  onSaveTemplate: (replace: boolean) => void;
+  onRemoveTemplate: (id: number) => void;
+  onCopy: (url: string) => void;
+  onSelectForm: (form: AiRechargeForm) => void;
+  onSelectSubmission: (submission: AiRechargeSubmission) => void;
+  onRemoveForm: (form: AiRechargeForm) => void;
+  onCloseSubmission: () => void;
+  onSaveSubmission: (submission: AiRechargeSubmission, answers: Record<string, string>) => Promise<void>;
+  sites: SiteEntry[];
+  activeSiteId: string;
+  onOpenSubmissionSite: (siteId: string, submission: AiRechargeSubmission) => Promise<void>;
+}) {
+  const { state, formDraft } = props;
+  const busy = props.savingForm || props.savingConfig;
+  return <div className="recharge-intake">
+    <form className="recharge-config" onSubmit={props.onSaveConfig}>
+      <div className="recharge-config-copy">
+        <strong>连接你的云端表单</strong>
+        <p>填写部署好的 Sydney Cloud 地址和管理令牌。令牌只保存在本机安全存储，不会出现在分享链接里。</p>
+      </div>
+      <label>云端地址<input className="input" value={props.apiBaseUrl} onChange={event => props.onApiBaseUrl(event.target.value)} placeholder="https://your-domain.example" /></label>
+      <label>管理令牌<input className="input" type="password" value={props.apiToken} onChange={event => props.onApiToken(event.target.value)} placeholder={state?.config.tokenMasked || 'SYDNEY_CLOUD_TOKEN'} /></label>
+      <button className="button button-secondary button-small" type="submit" disabled={busy}>{props.savingConfig ? '保存中…' : '保存连接'}</button>
+    </form>
+    {props.error && <p className="site-error" role="alert"><Icon name="alert" size={14} />{props.error}</p>}
+    {state?.config.apiBaseUrl && !state.config.tokenConfigured && <p className="site-error"><Icon name="alert" size={14} />还没有管理令牌，保存后才能创建和读取提交记录。</p>}
+    <div className="recharge-intake-grid">
+      <form className="panel recharge-builder" ref={props.builderRef} onSubmit={props.onSaveForm}>
+        <header className="panel-head"><div><h2>{props.editingSlug ? '编辑分享表单' : props.editingTemplateId ? '使用表单模板' : '新建分享表单'}</h2><p>{props.editingSlug ? '保存后，打开原链接就会看到更新后的表单。' : '设置客户填写的内容，保存为模板或生成链接。'}</p></div></header>
+        <fieldset className="panel-body recharge-builder-fields" disabled={busy} aria-label="表单设置">
+          <label className="field"><span>表单名称</span><input className="input" required maxLength={120} value={formDraft.title} onChange={event => props.onFormDraft({ ...formDraft, title: event.target.value })} /></label>
+          <label className="field"><span>填写说明</span><textarea className="input" maxLength={1000} value={formDraft.description} onChange={event => props.onFormDraft({ ...formDraft, description: event.target.value })} /></label>
+          <label className="field"><span>公告（选填）</span><textarea className="input" maxLength={4000} placeholder="填写客户打开表单时需要看到的公告" value={formDraft.announcement} onChange={event => props.onFormDraft({ ...formDraft, announcement: event.target.value })} /></label>
+          <div className="recharge-announcement-images">
+            <div className="recharge-fields-head"><strong>公告图片（最多 3 张）</strong><button type="button" className="button button-quiet button-small" disabled={formDraft.announcement_images.length >= 3} onClick={props.onAddAnnouncementImage}><Icon name="plus" size={14} />添加图片</button></div>
+            {formDraft.announcement_images.length > 0 && <div className="recharge-announcement-previews">{formDraft.announcement_images.map((image, index) => <div className="recharge-announcement-preview" key={`${index}-${image.length}`}><img src={image} alt={`公告图片 ${index + 1}`} /><button type="button" className="button button-quiet button-small" onClick={() => props.onFormDraft({ ...formDraft, announcement_images: formDraft.announcement_images.filter((_item, itemIndex) => itemIndex !== index) })}>删除图片 {index + 1}</button></div>)}</div>}
+          </div>
+          <div className="recharge-fields">
+            <div className="recharge-fields-head"><strong>字段</strong><button type="button" className="button button-quiet button-small" disabled={formDraft.fields.length >= 20} onClick={() => props.onFormDraft({ ...formDraft, fields: [...formDraft.fields, newField()] })}><Icon name="plus" size={14} />添加字段</button></div>
+            {formDraft.fields.map((field, index) => <div className="recharge-field-row" key={field.id}>
+              <input className="input" required maxLength={80} value={field.label} aria-label={`字段 ${index + 1} 名称`} onChange={event => updateField(props, formDraft, index, { label: event.target.value })} />
+              <select className="site-switch" value={field.type} aria-label={`字段 ${index + 1} 类型`} onChange={event => updateField(props, formDraft, index, { type: event.target.value as AiRechargeField['type'] })}>
+                <option value="text">单行文字</option><option value="textarea">多行文字</option><option value="email">邮箱</option><option value="phone">手机号</option><option value="select">下拉选项</option>
+              </select>
+              <label className="recharge-required"><input type="checkbox" checked={field.required} onChange={event => updateField(props, formDraft, index, { required: event.target.checked })} />必填</label>
+              <button type="button" className="icon-button" title="删除字段" aria-label={`删除字段 ${field.label}`} disabled={formDraft.fields.length === 1} onClick={() => props.onFormDraft({ ...formDraft, fields: formDraft.fields.filter(item => item.id !== field.id) })}><Icon name="trash" size={14} /></button>
+              {field.type === 'select' && <input className="input recharge-options" required aria-label={`字段 ${index + 1} 的选项`} value={field.options.join('，')} placeholder="选项用逗号分隔" onChange={event => updateField(props, formDraft, index, { options: event.target.value.split(/[,，]/) })} />}
+            </div>)}
+          </div>
+          <div className="recharge-form-actions">
+            <button className="button button-primary" type="submit" disabled={!state?.config.apiBaseUrl || !state.config.tokenConfigured}>{props.savingForm ? '保存中…' : props.editingSlug ? '保存表单' : '生成分享链接'}</button>
+            <button className="button button-secondary" type="button" disabled={!state?.config.apiBaseUrl || !state.config.tokenConfigured} onClick={() => props.onSaveTemplate(false)}>保存为新模板</button>
+            {props.editingTemplateId && <button className="button button-secondary" type="button" onClick={() => props.onSaveTemplate(true)}>更新模板</button>}
+            {(props.editingSlug || props.editingTemplateId) && <button className="button button-quiet" type="button" onClick={props.onCancelEdit}>取消编辑</button>}
+          </div>
+        </fieldset>
+      </form>
+      <div className="recharge-side">
+      <div className="panel recharge-forms">
+        <header className="panel-head"><div><h2>表单模板</h2><p>保存常用字段，套用后可调整并生成新链接。</p></div></header>
+        <div className="panel-body">
+          {!state?.templates.length ? <div className="recharge-empty"><strong>还没有模板</strong><p>设置好表单后，点击「保存为新模板」。</p></div> : state.templates.map(template => <div className="recharge-template-row" key={template.id}>
+            <button type="button" className="recharge-form-main" disabled={busy || Boolean(props.editingSlug) || Boolean(props.editingTemplateId)} onClick={() => props.onLoadTemplate(template)}><strong>{template.title}</strong><span>{template.fields.length} 个字段</span></button>
+            <button type="button" className="button button-quiet button-small" disabled={busy || Boolean(props.editingSlug) || Boolean(props.editingTemplateId)} onClick={() => props.onLoadTemplate(template)}>使用</button>
+            <ConfirmButton className="icon-button" disabled={busy || props.editingTemplateId === template.id} armedLabel="确认" title="删除模板" onConfirm={() => props.onRemoveTemplate(template.id)}><Icon name="trash" size={14} /></ConfirmButton>
+          </div>)}
+        </div>
+      </div>
+      <div className="panel recharge-forms">
+        <header className="panel-head"><div><h2>已生成的表单</h2><p>选择一张表单，查看提交记录。</p></div><button type="button" className="button button-quiet button-small" disabled={busy} onClick={props.onRefresh}><Icon name="refresh" size={14} />刷新</button></header>
+        <div className="panel-body">
+          {!state?.forms.length ? <div className="recharge-empty"><Icon name="link" size={22} /><strong>还没有分享表单</strong><p>先保存云端连接，再生成一张表单。</p></div> : state.forms.map(form => <div className={`recharge-form-row ${props.selectedForm?.slug === form.slug ? 'is-selected' : ''}`} key={form.slug}>
+            <button type="button" className="recharge-form-main" onClick={() => props.onSelectForm(form)}><strong>{form.title}</strong><span>{form.submissionCount} 条提交 · {formatDate(form.createdAt)}</span></button>
+            <button type="button" className="button button-quiet button-small" disabled={busy || Boolean(props.editingSlug)} onClick={() => props.onEditForm(form)}>编辑</button>
+            <button type="button" className="icon-button" disabled={busy || props.editingSlug === form.slug} title="复制分享链接" aria-label="复制分享链接" onClick={() => props.onCopy(form.shareUrl)}><Icon name="link" size={14} /></button>
+            <ConfirmButton className="icon-button" disabled={busy || props.editingSlug === form.slug} armedLabel="确认" title="删除表单" onConfirm={() => props.onRemoveForm(form)}><Icon name="trash" size={14} /></ConfirmButton>
+            {props.selectedForm?.slug === form.slug && <div className="recharge-share"><input className="input" aria-label="分享链接" readOnly value={form.shareUrl} /><button type="button" className="button button-secondary button-small" disabled={busy || props.editingSlug === form.slug} onClick={() => props.onCopy(form.shareUrl)}>复制链接</button></div>}
+          </div>)}
+        </div>
+      </div>
+      </div>
+    </div>
+    {props.selectedForm && <div className="panel recharge-submissions">
+      <header className="panel-head"><div><h2>{props.selectedForm.title} · 提交记录</h2><p>点击一条记录查看完整信息。</p></div></header>
+      <div className="panel-body">
+        {(state?.submissions.filter(item => item.formSlug === props.selectedForm?.slug) ?? []).map(submission => {
+          const email = submissionEmail(submission, props.selectedForm);
+          return <button type="button" className="recharge-submission-row" key={submission.id} onClick={() => props.onSelectSubmission(submission)}>
+            <span><strong title={email || undefined}>{email || `提交 #${submission.id}`}</strong><small>{formatDate(submission.submittedAt)}</small></span>
+            <span>{Object.values(submission.answers).find(value => value.trim() && (!email || !value.includes(email))) || (email ? `提交 #${submission.id}` : '未填写摘要')}</span><Icon name="arrowRight" size={15} />
+          </button>;
+        })}
+        {!state?.submissions.some(item => item.formSlug === props.selectedForm?.slug) && <div className="recharge-empty"><Icon name="inbox" size={22} /><strong>还没有提交</strong><p>把上面的链接发给对方，提交后这里会自动出现。</p></div>}
+      </div>
+    </div>}
+    {props.selectedSubmission && props.selectedForm && <RechargeSubmissionDetail
+      key={`${props.selectedSubmission.formSlug}:${props.selectedSubmission.id}`}
+      submission={props.selectedSubmission}
+      form={props.selectedForm}
+      onClose={props.onCloseSubmission}
+      onSave={props.onSaveSubmission}
+      sites={props.sites}
+      activeSiteId={props.activeSiteId}
+      onOpenSite={props.onOpenSubmissionSite}
+    />}
+  </div>;
+}
+
+function RechargeSubmissionDetail({ submission, form, onClose, onSave, sites, activeSiteId, onOpenSite }: {
+  submission: AiRechargeSubmission;
+  form: AiRechargeForm;
+  onClose: () => void;
+  onSave: (submission: AiRechargeSubmission, answers: Record<string, string>) => Promise<void>;
+  sites: SiteEntry[];
+  activeSiteId: string;
+  onOpenSite: (siteId: string, submission: AiRechargeSubmission) => Promise<void>;
+}) {
+  const [answers, setAnswers] = useState<Record<string, string> | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [siteId, setSiteId] = useState(activeSiteId);
+  const close = useCallback(() => { if (!saving) onClose(); }, [onClose, saving]);
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!answers || saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      await onSave(submission, answers);
+      setAnswers(null);
+    } catch (problem) {
+      setError(readableError(problem));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return <Modal open onClose={close} title={submissionEmail(submission, form) || `提交 #${submission.id}`} width={620}>
+    <form className="recharge-detail" onSubmit={save}>
+      <p className="site-meta">提交于 {formatDate(submission.submittedAt)}</p>
+      {Object.entries(submission.answers).map(([key, value]) => {
+        const label = submission.fieldLabels[key] || form.fields.find(field => field.id === key)?.label || key;
+        return answers
+          ? <label className="recharge-detail-item" key={key}><span>{label}</span><textarea className="input" rows={2} maxLength={4000} disabled={saving} value={answers[key]} onChange={event => setAnswers({ ...answers, [key]: event.target.value })} /></label>
+          : <div className="recharge-detail-item" key={key}><span>{label}</span><p>{value || '未填写'}</p></div>;
+      })}
+      {error && <p className="site-error" role="alert">{error}</p>}
+      {answers ? <div className="recharge-form-actions">
+        <button className="button button-primary" type="submit" disabled={saving}>{saving ? '保存中…' : '保存修改'}</button>
+        <button className="button button-quiet" type="button" disabled={saving} onClick={() => { setAnswers(null); setError(''); }}>取消</button>
+      </div> : <div className="recharge-form-actions">
+        <button className="button button-secondary" type="button" onClick={() => setAnswers(submission.answers)}>编辑提交信息</button>
+        {sites.length > 0 && <><label>选择代充站点 <select className="site-switch" value={siteId} onChange={event => setSiteId(event.target.value)}>
+          {sites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}
+        </select></label><button className="button button-primary" type="button" disabled={!siteId} onClick={() => void onOpenSite(siteId, submission)}>打开站点处理</button></>}
+      </div>}
+    </form>
+  </Modal>;
+}
+
+function submissionEmail(submission: AiRechargeSubmission, form: AiRechargeForm | null): string {
+  const entries = Object.entries(submission.answers);
+  const isEmailField = (key: string) => {
+    const field = form?.fields.find(item => item.id === key);
+    return field?.type === 'email' || /邮箱|邮件|email|e-mail/i.test(submission.fieldLabels[key] || field?.label || key);
+  };
+  const candidates = [...entries.filter(([key]) => isEmailField(key)), ...entries.filter(([key]) => !isEmailField(key))];
+  for (const [, value] of candidates) {
+    const match = value.match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]*[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]*[A-Z0-9])?)+/i);
+    if (match) return match[0];
+  }
+  return '';
+}
+
+function updateField(props: { onFormDraft: (next: AiRechargeFormDraft) => void }, draft: AiRechargeFormDraft, index: number, patch: Partial<AiRechargeField>): void {
+  props.onFormDraft({ ...draft, fields: draft.fields.map((field, itemIndex) => itemIndex === index ? { ...field, ...patch } : field) });
+}
+
+function formatDate(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }

@@ -12,6 +12,7 @@ import { registerModelIpc } from './ipc/models';
 import { registerWeWriteIpc } from './ipc/wewrite';
 import { registerArticleStatsIpc } from './ipc/article-stats';
 import { registerSiteIpc } from './ipc/site';
+import { registerRechargeIpc } from './ipc/recharge';
 import { registerEmbeddedIpc } from './ipc/embedded';
 import { registerHeroSmsIpc } from './ipc/herosms';
 import { registerXhsIpc } from './ipc/xiaohongshu';
@@ -49,6 +50,7 @@ import { registerOpsIpc } from './ipc/ops';
 import { migrateOpsTables } from './services/ops-store';
 import { useFeishuFetch } from './services/feishu-notify';
 import { useVideoTtsFetch } from './services/video-tts';
+import { useRechargeFetch } from './services/recharge-api';
 import { getVideoProject } from './services/video-store';
 import { registerAppUpdateIpc } from './ipc/app-update';
 
@@ -120,6 +122,7 @@ function createContext(): AppContext {
   const llmApiKey = () => resolveLlmApiKey(secretStore.read(), process.env.SYDNEY_LLM_API_KEY || '');
   const redfoxKeyStore = new SecretStore(dataDir, safeStorage, 'redfox-api-key.bin');
   const heroSmsKeyStore = new SecretStore(dataDir, safeStorage, 'hero-sms-api-key.bin');
+  const rechargeApiTokenStore = new SecretStore(dataDir, safeStorage, 'ai-recharge-api-token.bin');
   return {
     db: openDatabase(path.join(dataDir, 'sydney.db')),
     dataDir,
@@ -129,6 +132,7 @@ function createContext(): AppContext {
     redfoxKeyStore,
     videoTtsKeyStore: new SecretStore(dataDir, safeStorage, 'video-tts-api-key.bin'),
     heroSmsKeyStore,
+    rechargeApiTokenStore,
     feishuWebhookStore: new SecretStore(dataDir, safeStorage, 'feishu-webhook.bin'),
     feishuSecretStore: new SecretStore(dataDir, safeStorage, 'feishu-secret.bin'),
     heroSmsActivations: new HeroSmsActivationStore(dataDir),
@@ -217,6 +221,7 @@ if (primaryInstance) app.whenReady().then(() => {
   useImageFetch((input, init) => net.fetch(input as string, init));
   useFeishuFetch((input, init) => net.fetch(input as string, init));
   useVideoTtsFetch((input, init) => net.fetch(input as string, init));
+  useRechargeFetch((input, init) => net.fetch(input as string, init));
   installApplicationMenu();
   const ctx = createContext();
   protocol.handle('sydney-video', request => {
@@ -255,6 +260,7 @@ if (primaryInstance) app.whenReady().then(() => {
   registerArticleStatsIpc(ctx);
   registerLinksIpc(ctx);
   registerSiteIpc(ctx, siteView);
+  registerRechargeIpc(ctx);
   registerHeroSmsIpc(ctx);
   // 变现分组里固定嵌入的站点（闲鱼、16688）：每个站点一个独立会话的视图。
   embeddedViews = registerEmbeddedIpc(ctx);

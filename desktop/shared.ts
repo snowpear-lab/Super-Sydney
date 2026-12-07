@@ -1089,6 +1089,37 @@ export type SiteModuleState = {
   error: string;
 };
 
+export type AiRechargeFieldType = 'text' | 'textarea' | 'email' | 'phone' | 'select';
+export type AiRechargeField = {
+  id: string;
+  label: string;
+  type: AiRechargeFieldType;
+  required: boolean;
+  options: string[];
+};
+export type AiRechargeFormDraft = { title: string; description: string; announcement: string; announcement_images: string[]; fields: AiRechargeField[] };
+export type AiRechargeTemplate = AiRechargeFormDraft & { id: number };
+export type AiRechargeForm = AiRechargeFormDraft & {
+  id: number;
+  slug: string;
+  createdAt: string;
+  submissionCount: number;
+  shareUrl: string;
+};
+export type AiRechargeSubmission = {
+  id: number;
+  formSlug: string;
+  submittedAt: string;
+  answers: Record<string, string>;
+  fieldLabels: Record<string, string>;
+};
+export type AiRechargeState = {
+  config: { apiBaseUrl: string; tokenConfigured: boolean; tokenMasked: string };
+  forms: AiRechargeForm[];
+  templates: AiRechargeTemplate[];
+  submissions: AiRechargeSubmission[];
+};
+
 /** 自绘标题栏要的窗口状态：最大化决定按钮图标，失焦时标题栏变淡，macOS 要给红绿灯让位。 */
 export type WindowChromeState = { maximized: boolean; fullscreen: boolean; focused: boolean; platform: string };
 export type WindowControl = 'minimize' | 'toggle-maximize' | 'close';
@@ -1615,6 +1646,18 @@ export interface SydneyApi {
   siteModuleGo(action: 'back' | 'reload' | 'home'): Promise<SiteModuleState>;
   /** 支付页、客服链接这类需要完整浏览器能力的目标，交给系统浏览器。 */
   openSiteModuleInBrowser(): Promise<void>;
+  siteAutomationStep(task: string, history: string[]): Promise<{ done: boolean; message: string }>;
+  stopSiteAutomation(): Promise<void>;
+  getAiRechargeState(): Promise<AiRechargeState>;
+  saveAiRechargeConfig(input: { apiBaseUrl: string; token?: string }): Promise<AiRechargeState>;
+  createAiRechargeForm(input: AiRechargeFormDraft): Promise<AiRechargeForm>;
+  updateAiRechargeForm(slug: string, input: AiRechargeFormDraft): Promise<AiRechargeForm>;
+  deleteAiRechargeForm(slug: string): Promise<AiRechargeState>;
+  listAiRechargeSubmissions(slug: string): Promise<AiRechargeSubmission[]>;
+  updateAiRechargeSubmission(slug: string, id: number, answers: Record<string, string>): Promise<AiRechargeSubmission>;
+  saveAiRechargeTemplate(input: AiRechargeFormDraft, id?: number): Promise<AiRechargeTemplate>;
+  deleteAiRechargeTemplate(id: number): Promise<void>;
+  chooseAiRechargeAnnouncementImage(): Promise<string | null>;
   getEmbeddedView(key: EmbeddedSiteKey): Promise<EmbeddedViewState>;
   /** 把站点视图挂到窗口上；界面报位置之前不会真的显示。 */
   openEmbeddedView(key: EmbeddedSiteKey): Promise<EmbeddedViewState>;

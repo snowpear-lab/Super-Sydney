@@ -25,6 +25,8 @@ export interface AppContext {
   videoTtsKeyStore: SecretStore;
   /** HeroSMS 开放 API 的 key，与内容模型、红狐、视频配音分开存储。 */
   heroSmsKeyStore: SecretStore;
+  /** AI 代充收集表单云端管理令牌。 */
+  rechargeApiTokenStore: SecretStore;
   /** 飞书自定义机器人 Webhook 地址与可选加签密钥。 */
   feishuWebhookStore: SecretStore;
   feishuSecretStore: SecretStore;
