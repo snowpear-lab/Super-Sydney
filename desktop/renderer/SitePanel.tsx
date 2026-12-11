@@ -18,6 +18,7 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
   const [newUrl, setNewUrl] = useState('');
   const [editName, setEditName] = useState('');
   const [editUrl, setEditUrl] = useState('');
+  const [manageSites, setManageSites] = useState(false);
   const [error, setError] = useState('');
   const [tab, setTab] = useState<'sites' | 'intake'>(() => localStorage.getItem('sydney:site-tab') === 'intake' ? 'intake' : 'sites');
   const visited = useVisited(tab);
@@ -41,6 +42,7 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
   const automationRun = useRef(0);
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
   const builderRef = useRef<HTMLFormElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const selectedForm = recharge?.forms.find(form => form.slug === selectedSlug) ?? null;
   const viewingSubmission = Boolean(selectedSubmission);
@@ -110,10 +112,20 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
       return;
     }
     void window.sydney.openSiteModule();
-    const report = () => void window.sydney.setSiteModuleBounds(readStage());
+    const report = () => {
+      const stage = stageRef.current;
+      if (stage) {
+        const scrollTop = stage.closest('.main-scroll')?.scrollTop ?? 0;
+        const stageTop = stage.getBoundingClientRect().top + scrollTop;
+        const height = Math.max(320, Math.floor(window.innerHeight - stageTop - 16));
+        if (stage.style.height !== `${height}px`) stage.style.height = `${height}px`;
+      }
+      void window.sydney.setSiteModuleBounds(readStage());
+    };
     report();
     const observer = new ResizeObserver(report);
     if (stageRef.current) observer.observe(stageRef.current);
+    if (panelRef.current) observer.observe(panelRef.current);
     window.addEventListener('resize', report);
     // 捕获阶段监听：真正滚动的是外层容器，不是 window 本身。
     window.addEventListener('scroll', report, true);
@@ -388,7 +400,7 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
     }
   };
 
-  return <section className="site-panel" aria-label="AI 代充">
+  return <section className="site-panel" ref={panelRef} aria-label="AI 代充">
     <div className="site-module-tabs" role="tablist" aria-label="AI 代充功能">
       <button type="button" className={`site-module-tab ${tab === 'sites' ? 'is-active' : ''}`} role="tab" aria-selected={tab === 'sites'} onClick={() => setTab('sites')}><Icon name="card" size={15} />代充站点</button>
       <button type="button" className={`site-module-tab ${tab === 'intake' ? 'is-active' : ''}`} role="tab" aria-selected={tab === 'intake'} onClick={() => setTab('intake')}><Icon name="plus" size={15} />信息收集</button>
@@ -431,6 +443,24 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
       onSaveRules={async next => { const saved = await window.sydney.saveRechargeRules(next); setRules(saved); }}
     /></KeepAlive>}
     {visited.includes('sites') && <KeepAlive show={tab === 'sites'}>
+    {active && <div className="site-bar">
+      <div className="site-selector">
+        <label htmlFor="site-switch">站点</label>
+        <select id="site-switch" className="site-switch" value={state?.activeId ?? ''} onChange={event => void activate(event.target.value)}>
+          {sites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}
+        </select>
+      </div>
+      <div className="site-actions">
+          <button className="button button-quiet button-small" type="button" onClick={() => go('back')} disabled={!state?.canGoBack}><Icon name="undo" size={14} />后退</button>
+          <button className="button button-quiet button-small" type="button" onClick={() => go('reload')}><Icon name="refresh" size={14} />刷新</button>
+          <button className="button button-quiet button-small" type="button" onClick={() => go('home')}><Icon name="link" size={14} />站点首页</button>
+          <button className="button button-quiet button-small" type="button" onClick={() => void window.sydney.openSiteModuleInBrowser()}><Icon name="window" size={14} />浏览器打开</button>
+        <button className="button button-secondary button-small" type="button" aria-expanded={manageSites} aria-controls="site-management" onClick={() => setManageSites(!manageSites)}>
+          {manageSites ? '收起站点管理' : '站点管理'}
+        </button>
+      </div>
+    </div>}
+    {(manageSites || !active) && <div id="site-management" className="site-management">
     <form className="site-add-bar" onSubmit={addSite}>
       <span className="site-add-label">添加站点</span>
       <input className="input site-add-name" value={newName} onChange={event => setNewName(event.target.value)} placeholder="名称（留空按域名）" aria-label="新站点名称" />
@@ -439,10 +469,6 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
     </form>
     {active && <div className="site-bar">
       <form className="site-address" onSubmit={saveActive}>
-        <label htmlFor="site-switch">站点</label>
-        <select id="site-switch" className="site-switch" value={state?.activeId ?? ''} onChange={event => void activate(event.target.value)}>
-          {sites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}
-        </select>
         <label htmlFor="site-name">名称</label>
         <input id="site-name" className="input site-name-input" value={editName} onChange={event => setEditName(event.target.value)} />
         <label htmlFor="site-url">地址</label>
@@ -452,12 +478,7 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
           <Icon name="trash" size={14} />移除站点
         </ConfirmButton>
       </form>
-      <div className="site-actions">
-        <button className="button button-quiet button-small" type="button" onClick={() => go('back')} disabled={!state?.canGoBack}><Icon name="undo" size={14} />后退</button>
-        <button className="button button-quiet button-small" type="button" onClick={() => go('reload')}><Icon name="refresh" size={14} />刷新</button>
-        <button className="button button-quiet button-small" type="button" onClick={() => go('home')}><Icon name="link" size={14} />回到站点首页</button>
-        <button className="button button-quiet button-small" type="button" onClick={() => void window.sydney.openSiteModuleInBrowser()}><Icon name="window" size={14} />在浏览器打开</button>
-      </div>
+    </div>}
     </div>}
     {(error || state?.error) && <p className="site-error" role="alert"><Icon name="alert" size={14} /><span>{error || state?.error}</span></p>}
     {orderSubmission && <div className="panel">
@@ -486,7 +507,7 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
         : <div className="site-empty">
           <span className="site-empty-mark" aria-hidden="true"><Icon name="card" size={22} /></span>
           <strong>还没有站点</strong>
-          <p>在最上面那一行填上站点名称与地址，逐个添加。每个站点会以独立会话嵌在这里，登录态只存在这个模块里，不写进应用的数据库。</p>
+          <p>在站点管理中填上站点名称与地址，逐个添加。每个站点会以独立会话嵌在这里，登录态只存在这个模块里，不写进应用的数据库。</p>
           <ul className="site-notes">
             <li>同一时刻只显示一个站点：用上面那个下拉框切换，已经打开过的站点切回来是原样，不重新加载。</li>
             <li>站点是第三方页面：它自己打开的支付页、客服链接会交给系统浏览器处理。</li>

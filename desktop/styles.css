@@ -2761,20 +2761,23 @@ tr:hover td { background: var(--surface-soft); }
 
 /* AI 代充把主要空间留给第三方网页；宽屏时顶部控制栏保持紧凑单行。 */
 .site-main-content { padding-top: 8px; }
-.site-main-content .topbar { margin-bottom: 12px; padding-bottom: 10px; }
-.site-main-content .topbar h1 { font-size: 22px; line-height: 1.15; }
-.site-main-content .topbar-sub { margin-top: 3px; line-height: 1.35; }
+.site-main-content .topbar { margin-bottom: 8px; padding: 0 0 8px; }
+.site-main-content .topbar h1 { font-size: 19px; line-height: 1.2; }
+.site-main-content .topbar .eyebrow, .site-main-content .topbar-sub { display: none; }
 .site-main-content .site-panel { gap: 8px; }
 .site-main-content .site-module-tabs { padding: 2px; }
 .site-main-content .site-module-tab { min-height: 32px; padding: 5px 10px; }
 .site-main-content .site-add-bar { padding: 7px 10px; }
+.site-main-content .site-management { display: grid; gap: 8px; }
 .site-main-content .site-bar { flex-wrap: nowrap; gap: 8px 12px; padding: 7px 10px; }
+.site-main-content .site-selector { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.site-main-content .site-selector label { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .site-main-content .site-address { flex-wrap: nowrap; flex: 1 1 auto; gap: 6px; }
 .site-main-content .site-address .input { min-width: 0; }
 .site-main-content .site-address .input.site-name-input { flex-basis: 130px; min-width: 110px; }
 .site-main-content .site-actions { gap: 3px; }
 .site-main-content .site-meta { gap: 3px 8px; }
-.site-main-content .site-stage { height: clamp(460px, calc(100vh - var(--titlebar-h) - 250px), 1000px); }
+.site-main-content .site-stage { min-height: 320px; height: calc(100vh - var(--titlebar-h) - 180px); }
 
 @media (max-width: 1080px) {
   .site-main-content .site-bar,
