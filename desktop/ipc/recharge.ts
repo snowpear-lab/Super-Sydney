@@ -3,8 +3,11 @@ import type { AppContext } from '../app-context';
 import type { AiRechargeFormDraft, AiRechargeState } from '../shared';
 import { createRechargeForm, deleteRechargeForm, deleteRechargeTemplate, listRechargeForms, listRechargeSubmissions, listRechargeTemplates, saveRechargeTemplate, updateRechargeForm, updateRechargeSubmission } from '../services/recharge-api';
 import { readRechargeConfig, writeRechargeConfig } from '../services/recharge-config';
+import { readRechargeRules, writeRechargeRules } from '../services/recharge-rules';
 
 export function registerRechargeIpc(ctx: AppContext): void {
+  ipcMain.handle('recharge:rules:get', () => readRechargeRules(ctx.dataDir));
+  ipcMain.handle('recharge:rules:save', (_event, rules: unknown) => writeRechargeRules(ctx.dataDir, rules));
   ipcMain.handle('recharge:announcement:choose-image', async () => {
     const options: Electron.OpenDialogOptions = { properties: ['openFile'], filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] };
     const parent = ctx.window();

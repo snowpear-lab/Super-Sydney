@@ -1113,6 +1113,7 @@ export type AiRechargeSubmission = {
   answers: Record<string, string>;
   fieldLabels: Record<string, string>;
 };
+export type AiRechargeRule = { id: string; formSlug: string; siteId: string; fieldId: string; answer: string; productName: string; specification: string; productUrl: string };
 export type AiRechargeState = {
   config: { apiBaseUrl: string; tokenConfigured: boolean; tokenMasked: string };
   forms: AiRechargeForm[];
@@ -1648,6 +1649,9 @@ export interface SydneyApi {
   openSiteModuleInBrowser(): Promise<void>;
   siteAutomationStep(task: string, history: string[]): Promise<{ done: boolean; message: string }>;
   stopSiteAutomation(): Promise<void>;
+  getRechargeRules(): Promise<AiRechargeRule[]>;
+  saveRechargeRules(rules: AiRechargeRule[]): Promise<AiRechargeRule[]>;
+  navigateSiteProduct(url: string): Promise<void>;
   getAiRechargeState(): Promise<AiRechargeState>;
   saveAiRechargeConfig(input: { apiBaseUrl: string; token?: string }): Promise<AiRechargeState>;
   createAiRechargeForm(input: AiRechargeFormDraft): Promise<AiRechargeForm>;
@@ -1671,6 +1675,10 @@ export interface SydneyApi {
   showRichdeepAssistant(): Promise<void>;
   hideRichdeepAssistant(): Promise<void>;
   toggleRichdeepAssistant(): Promise<boolean>;
+  setAssistantView(view: string): Promise<void>;
+  getAssistantContext(): Promise<string>;
+  assistantStep(task: string, history: string[]): Promise<{ done: boolean; message: string }>;
+  stopAssistant(): Promise<void>;
   onEmbeddedViewChanged(key: EmbeddedSiteKey, callback: () => void): () => void;
   onChanged(callback: () => void): () => void;
   onWeWriteChanged(callback: () => void): () => void;

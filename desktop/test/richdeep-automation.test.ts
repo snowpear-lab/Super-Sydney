@@ -4,6 +4,7 @@ import type { AppContext } from '../app-context.ts';
 import type { EmbeddedView } from '../services/embedded-view.ts';
 import { RichdeepAutomation } from '../services/richdeep-automation.ts';
 import type { requestChatContent } from '../services/llm-json.ts';
+import { runInNewContext } from 'node:vm';
 
 function setup() {
   const page = {
@@ -16,7 +17,7 @@ function setup() {
     isLoadingMainFrame() { return this.loading; },
     getURL() { return this.url; },
     async executeJavaScript(script: string) {
-      if (script.includes('querySelectorAll')) {
+      if (script.includes('window.__sydneyAutomationSignatures = elements.map')) {
         this.snapshots += 1;
         return { url: this.url, token: this.token };
       }
@@ -95,4 +96,39 @@ test('页面加载完成后继续执行当前任务', async () => {
   page.loading = false;
   assert.deepEqual(await pending, { done: true, message: '已完成' });
   assert.equal(page.snapshots, 1);
+});
+
+test('弹窗打开时只向模型提供弹窗内的可操作控件', async () => {
+  const { ctx } = setup();
+  const button = {
+    tagName: 'BUTTON', innerText: '保存', disabled: false,
+    getBoundingClientRect: () => ({ width: 80, height: 30, top: 20, bottom: 50, left: 20, right: 100 }),
+    getAttribute: () => null,
+    closest: () => null
+  };
+  const dialog = {
+    innerText: '编辑弹窗 保存',
+    getBoundingClientRect: button.getBoundingClientRect,
+    querySelectorAll: () => [button]
+  };
+  const document = {
+    body: { innerText: '后台页面信息' },
+    querySelectorAll: (selector: string) => selector.startsWith('[role=dialog]') ? [dialog] : []
+  };
+  const window: Record<string, unknown> = {};
+  const sandbox = { document, window, innerHeight: 800, innerWidth: 1000, location: { href: 'https://example.com' }, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) };
+  const seen: Array<{ text: string; elements: Array<{ label: string }> }> = [];
+  const page = {
+    isLoadingMainFrame: () => false,
+    getURL: () => 'https://example.com',
+    executeJavaScript: async (script: string) => runInNewContext(script, sandbox)
+  };
+  const request: typeof requestChatContent = async (_config, _system, input) => {
+    seen.push((JSON.parse(input) as { page: { text: string; elements: Array<{ label: string }> } }).page);
+    return JSON.stringify({ action: 'done', message: '完成' });
+  };
+  const automation = new RichdeepAutomation(ctx, { automationContents: () => page } as never, fetch, request);
+  await automation.step('保存', []);
+  assert.equal(seen[0]?.text, '编辑弹窗 保存');
+  assert.equal(seen[0]?.elements[0].label, '保存');
 });

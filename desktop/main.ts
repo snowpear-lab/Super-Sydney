@@ -263,7 +263,7 @@ if (primaryInstance) app.whenReady().then(() => {
   registerRechargeIpc(ctx);
   registerHeroSmsIpc(ctx);
   // 变现分组里固定嵌入的站点（闲鱼、16688）：每个站点一个独立会话的视图。
-  embeddedViews = registerEmbeddedIpc(ctx);
+  embeddedViews = registerEmbeddedIpc(ctx, siteView, xhsView, videoPublisherView);
   let installingUpdate = false;
   const disposeRuntimeViews = () => {
     capture?.dispose();

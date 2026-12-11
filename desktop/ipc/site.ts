@@ -13,7 +13,7 @@ import { RichdeepAutomation } from '../services/richdeep-automation';
  * 混进全局状态会让整个界面跟着重拉。
  */
 export function registerSiteIpc(ctx: AppContext, siteView: SiteView): void {
-  const automation = new RichdeepAutomation(ctx, siteView, (input, init) => net.fetch(input as string, init));
+  const automation = new RichdeepAutomation(ctx, siteView, (input, init) => net.fetch(input as string, init), undefined, true);
   ipcMain.handle('site:state', () => siteView.state());
   ipcMain.handle('site:save', (_event, sites: SiteEntry[], activateId: string | null = null) => siteView.save(sites, activateId));
   ipcMain.handle('site:activate', (_event, id: string) => { automation.stop(); return siteView.activate(id); });
@@ -24,4 +24,5 @@ export function registerSiteIpc(ctx: AppContext, siteView: SiteView): void {
   ipcMain.handle('site:external', () => { siteView.openExternal(); });
   ipcMain.handle('site:automation:step', (_event, task: unknown, history: unknown) => automation.step(task, history));
   ipcMain.handle('site:automation:stop', () => automation.stop());
+  ipcMain.handle('site:product:navigate', (_event, url: unknown) => siteView.navigateProduct(url));
 }

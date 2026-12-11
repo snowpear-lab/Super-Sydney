@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AiRechargeField, AiRechargeForm, AiRechargeFormDraft, AiRechargeState, AiRechargeSubmission, AiRechargeTemplate, SiteEntry, SiteModuleState } from '../shared';
+import type { AiRechargeField, AiRechargeForm, AiRechargeFormDraft, AiRechargeRule, AiRechargeState, AiRechargeSubmission, AiRechargeTemplate, SiteEntry, SiteModuleState } from '../shared';
+import { matchRechargeRules } from '../recharge-rule-match';
 import { ConfirmButton, Icon, KeepAlive, Modal, readableError, useVisited, visibleStageBounds } from './ui';
 
 /**
@@ -34,6 +35,9 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
   const [automationBusy, setAutomationBusy] = useState(false);
   const [automationStatus, setAutomationStatus] = useState('');
   const [automationInstruction, setAutomationInstruction] = useState('');
+  const [automationRequested, setAutomationRequested] = useState(false);
+  const [rules, setRules] = useState<AiRechargeRule[]>([]);
+  const [orderRule, setOrderRule] = useState<AiRechargeRule | null>(null);
   const automationRun = useRef(0);
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
   const builderRef = useRef<HTMLFormElement>(null);
@@ -46,6 +50,7 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
   const configured = Boolean(active);
 
   useEffect(() => { localStorage.setItem('sydney:site-tab', tab); }, [tab]);
+  useEffect(() => { void window.sydney.getRechargeRules().then(setRules).catch(problem => setRechargeError(readableError(problem))); }, []);
 
   useEffect(() => {
     let alive = true;
@@ -82,6 +87,12 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
     }, 15000);
     return () => { alive = false; window.clearInterval(timer); };
   }, [tab, savingForm, savingConfig, viewingSubmission, recharge?.config.apiBaseUrl, recharge?.config.tokenConfigured]);
+
+  useEffect(() => {
+    if (tab !== 'sites' || !orderSubmission || !automationRequested || automationBusy || !state?.visible || overlay) return;
+    const timer = window.setTimeout(() => { setAutomationRequested(false); void fillSubmission(); }, 100);
+    return () => window.clearTimeout(timer);
+  }, [tab, orderSubmission, automationRequested, automationBusy, state?.visible, overlay]);
 
   // 只在当前站点（或它的问题地址）变了之后回填输入框，不在每次状态刷新时覆盖正在输入的内容。
   useEffect(() => {
@@ -299,8 +310,18 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
 
   const openSubmissionSite = async (siteId: string, submission: AiRechargeSubmission) => {
     try {
-      apply(await window.sydney.activateSiteModule(siteId));
+      const matched = matchRechargeRules(rules, submission);
+      if (matched.length > 1) throw new Error('该提交匹配了多条商品规则，请在商品规则中删除或调整重复规则后重试');
+      const rule = matched[0] ?? null;
+      const targetSite = rule?.siteId ?? siteId;
+      const target = sites.find(site => site.id === targetSite);
+      if (!target) throw new Error('商品规则对应的站点已移除，请修改规则');
+      if (rule && new URL(rule.productUrl).hostname !== new URL(target.url).hostname) throw new Error('商品规则链接不属于对应站点，请修改规则');
+      apply(await window.sydney.activateSiteModule(targetSite));
       setOrderSubmission(submission);
+      setOrderRule(rule);
+      setAutomationStatus('');
+      setAutomationRequested(true);
       setSelectedSubmission(null);
       setTab('sites');
     } catch (problem) {
@@ -317,7 +338,7 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
 
   const fillSubmission = async () => {
     if (!orderSubmission || automationBusy) return;
-    const task = `根据客户提交的信息，在当前代充站点查找对应商品：提取客户提供的产品名称、套餐和时长，使用页面上的搜索或商品分类查找，并核对商品名称和规格。只选择与客户要求明确匹配的商品；如果信息不足、存在多个可能的商品或找不到匹配项，停止并说明，不要猜测。进入对应商品页面后，根据字段名称填写客户信息；无法确定字段时停止并说明。填写完成后停在提交订单前，不要点击下单或支付。客户信息：${JSON.stringify(orderSubmission.answers)}。字段名称：${JSON.stringify(orderSubmission.fieldLabels)}。补充要求：${automationInstruction}`;
+    const task = `根据客户提交的信息，在当前代充站点查找对应商品：提取客户提供的产品名称、套餐和时长，使用页面上的搜索或商品分类查找，并核对商品名称和规格。只选择与客户要求明确匹配的商品；如果信息不足、存在多个可能的商品或找不到匹配项，停止并说明，不要猜测。进入对应商品页面后，根据字段名称填写客户信息；无法确定字段时停止并说明。填写完成后停在提交订单前，不要点击下单或支付。${orderRule ? `已配置商品规则，必须核对商品名称：${orderRule.productName}；规格：${orderRule.specification || '按客户信息核对'}。` : ''}客户信息：${JSON.stringify(orderSubmission.answers)}。字段名称：${JSON.stringify(orderSubmission.fieldLabels)}。补充要求：${automationInstruction}`;
     if (task.length > 4000) {
       setAutomationStatus('提交信息过长，无法一次发送给内容模型，请先精简信息。');
       return;
@@ -327,6 +348,11 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
     setAutomationBusy(true);
     setAutomationStatus('正在识别页面…');
     try {
+      if (orderRule) {
+        setAutomationStatus('匹配到商品规则，正在打开商品页面…');
+        await window.sydney.navigateSiteProduct(orderRule.productUrl);
+        if (run !== automationRun.current) return;
+      }
       for (let step = 0; step < 20 && run === automationRun.current; step += 1) {
         const result = await window.sydney.siteAutomationStep(task, history);
         if (run !== automationRun.current) return;
@@ -401,6 +427,8 @@ export default function SitePanel({ overlay, notify }: { overlay: boolean; notif
       sites={sites}
       activeSiteId={state?.activeId ?? ''}
       onOpenSubmissionSite={openSubmissionSite}
+      rules={rules}
+      onSaveRules={async next => { const saved = await window.sydney.saveRechargeRules(next); setRules(saved); }}
     /></KeepAlive>}
     {visited.includes('sites') && <KeepAlive show={tab === 'sites'}>
     <form className="site-add-bar" onSubmit={addSite}>
@@ -529,6 +557,8 @@ function RechargeIntakePanel(props: {
   sites: SiteEntry[];
   activeSiteId: string;
   onOpenSubmissionSite: (siteId: string, submission: AiRechargeSubmission) => Promise<void>;
+  rules: AiRechargeRule[];
+  onSaveRules: (rules: AiRechargeRule[]) => Promise<void>;
 }) {
   const { state, formDraft } = props;
   const busy = props.savingForm || props.savingConfig;
@@ -605,14 +635,19 @@ function RechargeIntakePanel(props: {
       <div className="panel-body">
         {(state?.submissions.filter(item => item.formSlug === props.selectedForm?.slug) ?? []).map(submission => {
           const email = submissionEmail(submission, props.selectedForm);
-          return <button type="button" className="recharge-submission-row" key={submission.id} onClick={() => props.onSelectSubmission(submission)}>
-            <span><strong title={email || undefined}>{email || `提交 #${submission.id}`}</strong><small>{formatDate(submission.submittedAt)}</small></span>
-            <span>{Object.values(submission.answers).find(value => value.trim() && (!email || !value.includes(email))) || (email ? `提交 #${submission.id}` : '未填写摘要')}</span><Icon name="arrowRight" size={15} />
-          </button>;
+          return <div className="recharge-submission-row" key={submission.id}>
+            <button type="button" className="recharge-submission-main" onClick={() => props.onSelectSubmission(submission)}>
+              <span><strong title={email || undefined}>{email || `提交 #${submission.id}`}</strong><small>{formatDate(submission.submittedAt)}</small></span>
+              <span>{Object.values(submission.answers).find(value => value.trim() && (!email || !value.includes(email))) || (email ? `提交 #${submission.id}` : '未填写摘要')}</span>
+            </button>
+            {props.sites.length > 0 && <button type="button" className="button button-primary button-small recharge-submission-action" onClick={() => void props.onOpenSubmissionSite(props.activeSiteId || props.sites[0].id, submission)}>AI 自动选品并填写</button>}
+            <Icon name="arrowRight" size={15} />
+          </div>;
         })}
         {!state?.submissions.some(item => item.formSlug === props.selectedForm?.slug) && <div className="recharge-empty"><Icon name="inbox" size={22} /><strong>还没有提交</strong><p>把上面的链接发给对方，提交后这里会自动出现。</p></div>}
       </div>
     </div>}
+    {props.selectedForm && <RechargeRules form={props.selectedForm} sites={props.sites} rules={props.rules} onSave={props.onSaveRules} />}
     {props.selectedSubmission && props.selectedForm && <RechargeSubmissionDetail
       key={`${props.selectedSubmission.formSlug}:${props.selectedSubmission.id}`}
       submission={props.selectedSubmission}
@@ -623,6 +658,48 @@ function RechargeIntakePanel(props: {
       activeSiteId={props.activeSiteId}
       onOpenSite={props.onOpenSubmissionSite}
     />}
+  </div>;
+}
+
+function RechargeRules({ form, sites, rules, onSave }: { form: AiRechargeForm; sites: SiteEntry[]; rules: AiRechargeRule[]; onSave: (rules: AiRechargeRule[]) => Promise<void> }) {
+  const [draft, setDraft] = useState<AiRechargeRule>(() => ({ id: newId(), formSlug: form.slug, siteId: sites[0]?.id ?? '', fieldId: form.fields[0]?.id ?? '', answer: '', productName: '', specification: '', productUrl: '' }));
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { setDraft({ id: newId(), formSlug: form.slug, siteId: sites[0]?.id ?? '', fieldId: form.fields[0]?.id ?? '', answer: '', productName: '', specification: '', productUrl: '' }); setError(''); }, [form.slug]);
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const site = sites.find(item => item.id === draft.siteId);
+      if (!site || new URL(draft.productUrl).hostname !== new URL(site.url).hostname) throw new Error('商品链接必须属于所选站点');
+      await onSave([...rules.filter(item => item.id !== draft.id), draft]);
+      setDraft({ ...draft, id: newId(), answer: '', productName: '', specification: '', productUrl: '' });
+    } catch (problem) { setError(readableError(problem)); } finally { setBusy(false); }
+  };
+  const remove = async (id: string) => {
+    setBusy(true);
+    try { await onSave(rules.filter(rule => rule.id !== id)); } catch (problem) { setError(readableError(problem)); } finally { setBusy(false); }
+  };
+  return <div className="panel recharge-forms">
+    <header className="panel-head"><div><h2>商品规则</h2><p>按客户填写的字段精确匹配，命中后直接打开对应商品。规则只保存在本机。</p></div></header>
+    <div className="panel-body">
+      {rules.filter(rule => rule.formSlug === form.slug).map(rule => <div className="recharge-template-row" key={rule.id}>
+        <span className="recharge-form-main"><strong>{rule.productName}{rule.specification ? ` · ${rule.specification}` : ''}</strong><span>{form.fields.find(field => field.id === rule.fieldId)?.label || rule.fieldId} = {rule.answer} · {sites.find(site => site.id === rule.siteId)?.name || '站点已移除'}</span></span>
+        <button type="button" className="button button-quiet button-small" onClick={() => setDraft(rule)}>编辑</button>
+        <ConfirmButton className="icon-button" title="删除规则" armedLabel="确认" disabled={busy} onConfirm={() => void remove(rule.id)}><Icon name="trash" size={14} /></ConfirmButton>
+      </div>)}
+      <form className="recharge-rule-form" onSubmit={event => void save(event)}>
+        <label className="field"><span>匹配字段</span><select className="input" required value={draft.fieldId} onChange={event => setDraft({ ...draft, fieldId: event.target.value })}>{form.fields.map(field => <option key={field.id} value={field.id}>{field.label}</option>)}</select></label>
+        <label className="field"><span>客户填写的值</span><input className="input" required value={draft.answer} onChange={event => setDraft({ ...draft, answer: event.target.value })} placeholder="例如 ChatGPT 月付" /></label>
+        <label className="field"><span>代充站点</span><select className="input" required value={draft.siteId} onChange={event => setDraft({ ...draft, siteId: event.target.value })}><option value="">选择站点</option>{sites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}</select></label>
+        <label className="field"><span>商品名称</span><input className="input" required value={draft.productName} onChange={event => setDraft({ ...draft, productName: event.target.value })} /></label>
+        <label className="field"><span>套餐和时长（选填）</span><input className="input" value={draft.specification} onChange={event => setDraft({ ...draft, specification: event.target.value })} /></label>
+        <label className="field"><span>商品页面链接</span><input className="input" type="url" required value={draft.productUrl} onChange={event => setDraft({ ...draft, productUrl: event.target.value })} placeholder="https://…" /></label>
+        {error && <p className="site-error" role="alert">{error}</p>}
+        <div className="recharge-form-actions"><button className="button button-secondary button-small" disabled={busy} type="submit">保存商品规则</button>{rules.some(rule => rule.id === draft.id) && <button type="button" className="button button-quiet button-small" onClick={() => setDraft({ ...draft, id: newId(), answer: '', productName: '', specification: '', productUrl: '' })}>取消编辑</button>}</div>
+      </form>
+    </div>
   </div>;
 }
 

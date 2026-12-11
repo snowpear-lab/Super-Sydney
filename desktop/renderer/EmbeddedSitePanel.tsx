@@ -35,11 +35,9 @@ export default function EmbeddedSitePanel({ siteKey, label, privacy, overlay, co
   useEffect(() => {
     if (overlay) {
       void window.sydney.closeEmbeddedView(siteKey);
-      if (siteKey === 'richdeep') void window.sydney.hideRichdeepAssistant();
       return;
     }
     void window.sydney.openEmbeddedView(siteKey);
-    if (siteKey === 'richdeep') void window.sydney.showRichdeepAssistant();
     const report = () => void window.sydney.setEmbeddedViewBounds(siteKey, readStage());
     report();
     const observer = new ResizeObserver(report);
@@ -52,7 +50,6 @@ export default function EmbeddedSitePanel({ siteKey, label, privacy, overlay, co
       window.removeEventListener('resize', report);
       window.removeEventListener('scroll', report, true);
       void window.sydney.closeEmbeddedView(siteKey);
-      if (siteKey === 'richdeep') void window.sydney.hideRichdeepAssistant();
     };
   }, [siteKey, overlay, readStage]);
 

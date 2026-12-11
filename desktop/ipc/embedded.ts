@@ -4,17 +4,43 @@ import type { EmbeddedSiteKey, SiteViewBounds } from '../shared';
 import { EMBEDDED_SITES, EmbeddedView, embeddedSite } from '../services/embedded-view';
 import { RichdeepAutomation } from '../services/richdeep-automation';
 import { RichdeepAssistantWindow } from '../services/richdeep-assistant-window';
+import type { SiteView } from '../services/site-view';
+import { resolveAssistantTarget } from '../services/assistant-target';
+import type { XhsView } from '../services/xhs-view';
+import type { VideoPublisherView } from '../services/video-publisher-view';
 
 /* ── 变现 · 固定嵌入的站点（闲鱼、16688 …） ───────────────────────
  * 每个站点一个 EmbeddedView，按 key 区分；渲染进程只报位置、发操作。
  * 状态不进 state:get：每次导航、标题变化都会变，变化走 embed:changed（带 key）。
  */
-export function registerEmbeddedIpc(ctx: AppContext): { closeAll(): void; dispose(): void } {
+export function registerEmbeddedIpc(ctx: AppContext, siteView: SiteView, xhsView: XhsView, videoPublisherView: VideoPublisherView): { closeAll(): void; dispose(): void } {
   const views = new Map<EmbeddedSiteKey, EmbeddedView>();
   for (const site of Object.values(EMBEDDED_SITES)) views.set(site.key, new EmbeddedView(ctx, site));
   const view = (key: unknown) => views.get(embeddedSite(key).key) as EmbeddedView;
   const automation = new RichdeepAutomation(ctx, view('richdeep'), (input, init) => net.fetch(input as string, init));
   const assistant = new RichdeepAssistantWindow(ctx);
+  let activeView = '';
+  let runningTarget = '';
+  const globalAutomations = new Map<string, RichdeepAutomation>();
+  const stopGlobal = () => { for (const item of globalAutomations.values()) item.stop(); runningTarget = ''; };
+  const target = () => resolveAssistantTarget(activeView, siteView.state().visible,
+    view('wechatMp').state().visible || xhsView.state().visible || videoPublisherView.state().visible);
+  const getAutomation = (key: string) => {
+    let instance = globalAutomations.get(key);
+    if (!instance) {
+      const source = key === 'site' ? siteView : key.startsWith('app:')
+        ? { automationContents: () => {
+          if (target() !== key) throw new Error('页面已切换，请重新开始');
+          const win = ctx.window();
+          if (!win || win.isDestroyed()) throw new Error('主窗口已关闭');
+          return win.webContents;
+        } }
+        : view(key);
+      instance = new RichdeepAutomation(ctx, source, (input, init) => net.fetch(input as string, init));
+      globalAutomations.set(key, instance);
+    }
+    return instance;
+  };
 
   ipcMain.handle('embed:state', (_event, key: EmbeddedSiteKey) => view(key).state());
   ipcMain.handle('embed:open', (_event, key: EmbeddedSiteKey) => view(key).show());
@@ -27,6 +53,26 @@ export function registerEmbeddedIpc(ctx: AppContext): { closeAll(): void; dispos
   ipcMain.handle('richdeep:assistant:show', () => assistant.show());
   ipcMain.handle('richdeep:assistant:hide', () => assistant.hide());
   ipcMain.handle('richdeep:assistant:toggle', () => assistant.toggle());
+  ipcMain.handle('assistant:view', (_event, next: unknown) => {
+    if (typeof next !== 'string' || !['today', 'review', 'evolve', 'links', 'wewrite', 'video', 'xiaohongshu', 'ops', 'xianyu', 'site16688', 'heroSms', 'site', 'richdeep', 'settings'].includes(next)) throw new Error('未知页面');
+    if (next !== activeView) { stopGlobal(); activeView = next; }
+  });
+  ipcMain.handle('assistant:context', () => {
+    try {
+      const key = target();
+      const labels: Record<string, string> = { today: '今日工作', review: '待确认', evolve: '自我进化', links: '链接收藏', wewrite: '公众号', video: '视频工作台', xiaohongshu: '小红书', ops: '运营中控', xianyu: '闲鱼', site16688: '16688', heroSms: '接码', site: 'AI 代充', richdeep: 'RichDeep', settings: '设置' };
+      return key === 'site' ? 'AI 代充站点' : key.startsWith('app:') ? `${labels[activeView] || '应用'}页面` : embeddedSite(key).label;
+    } catch { return '当前模块暂不支持自动操作'; }
+  });
+  ipcMain.handle('assistant:step', async (_event, task: unknown, history: unknown) => {
+    const key = target();
+    if (Array.isArray(history) && history.length === 0) runningTarget = key;
+    if (runningTarget !== key) { stopGlobal(); return { done: true, message: '页面已切换，请重新开始' }; }
+    const result = await getAutomation(key).step(task, history);
+    if (result.done) runningTarget = '';
+    return result;
+  });
+  ipcMain.handle('assistant:stop', () => stopGlobal());
 
   return {
     /** 只从窗口上拿下来，不销毁：页面登录状态和浏览位置都还在，界面重新打开时接着用。 */

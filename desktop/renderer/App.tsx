@@ -121,6 +121,12 @@ export default function App() {
   const [scrolled, setScrolled] = useState(false);
   const appUpdate = useAppUpdate();
 
+  useEffect(() => {
+    void window.sydney.showRichdeepAssistant();
+    return () => { void window.sydney.stopAssistant(); void window.sydney.hideRichdeepAssistant(); };
+  }, []);
+  useEffect(() => { void window.sydney.setAssistantView(view); }, [view]);
+
   // 内容区是共用的滚动容器：切页面时回到这个页面上次的滚动位置。
   useLayoutEffect(() => {
     try { localStorage.setItem(VIEW_KEY, view); } catch { /* 存不了就下次从今日工作开始 */ }
@@ -257,7 +263,7 @@ export default function App() {
       <TitleBar crumbs={crumbsOf(view)} chrome={chrome} scrolled={scrolled} theme={theme} onToggleTheme={toggleTheme} onMenu={narrow ? () => setDrawerOpen(true) : undefined}
         updateAction={narrow ? <AppUpdateBadge update={appUpdate} /> : undefined} />
       <div className="main-scroll" ref={scrollRef} onScroll={event => { scrollByView.current[view] = event.currentTarget.scrollTop; setScrolled(event.currentTarget.scrollTop > 2); }}>
-        <main className={`main-content ${fullWidth ? 'main-content-wide' : ''}`}>
+        <main className={`main-content ${fullWidth ? 'main-content-wide' : ''} ${view === 'site' ? 'site-main-content' : ''}`}>
           {header && <header className="topbar">
             <div><p className="eyebrow">{view === 'today' ? greeting() : 'Sydney 工作台'}</p><h1>{header.title}</h1>{header.subtitle && <p className="topbar-sub">{header.subtitle}</p>}</div>
             <div className="top-actions">

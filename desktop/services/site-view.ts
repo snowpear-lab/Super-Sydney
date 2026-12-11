@@ -160,6 +160,16 @@ export class SiteView {
     return contents;
   }
 
+  async navigateProduct(input: unknown): Promise<void> {
+    const active = this.activeSite();
+    const contents = this.automationContents();
+    let target: URL;
+    try { target = new URL(String(input)); } catch { throw new Error('商品链接格式不正确'); }
+    if (!active || !['http:', 'https:'].includes(target.protocol) || target.hostname !== siteHost(active.url)) throw new Error('商品链接必须属于所选站点');
+    await contents.loadURL(target.toString());
+    if (siteHost(contents.getURL()) !== siteHost(active.url)) throw new Error('商品页面跳转到了其他站点，已停止');
+  }
+
   dispose(): void {
     for (const running of this.live.values()) this.closeView(running.view);
     this.live.clear();
