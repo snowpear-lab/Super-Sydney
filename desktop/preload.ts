@@ -123,10 +123,17 @@ const api: SydneyApi = {
   videoCollectionViewGo: (platform, action) => ipcRenderer.invoke('video-collect:view:go', platform, action),
   openVideoCollectionSource: (platform, url) => ipcRenderer.invoke('video-collect:view:source', platform, url),
   searchVideoPlatforms: (platforms, query) => ipcRenderer.invoke('video-collect:search', platforms, query),
-  anchorVideoPages: platforms => ipcRenderer.invoke('video-collect:anchor', platforms),
+  setVideoPicker: enabled => ipcRenderer.invoke('video-collect:picker', enabled),
+  removeVideoAnchors: ids => ipcRenderer.invoke('video-collect:remove', ids),
+  onVideoAnchorsChanged: callback => {
+    const listener = (_event: unknown, anchors: Parameters<typeof callback>[0]) => callback(anchors);
+    ipcRenderer.on('video-collect:anchors-changed', listener);
+    return () => ipcRenderer.removeListener('video-collect:anchors-changed', listener);
+  },
   collectVideoSelection: ids => ipcRenderer.invoke('video-collect:run', ids),
   listVideoCollection: () => ipcRenderer.invoke('video-collect:list'),
   revealCollectedVideo: id => ipcRenderer.invoke('video-collect:reveal', id),
+  revealCollectedCopy: id => ipcRenderer.invoke('video-collect:reveal-copy', id),
   onVideoCollectionViewChanged: callback => {
     const listener = (_event: unknown, platform: string) => callback(platform);
     ipcRenderer.on('video-collect:view-changed', listener);

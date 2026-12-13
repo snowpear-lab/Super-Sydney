@@ -21,7 +21,7 @@ export function PlatformSettings({ platforms, onChange, onClose }: {
   const select = (id: string) => {
     const selected = platforms.find(item => item.id === id && !item.builtin);
     setForm(selected ?? empty);
-    const urls = [selected?.home, selected?.creator, selected?.upload, selected?.searchUrlTemplate];
+    const urls = [selected?.home, selected?.creator, selected?.upload];
     const inferred = urls.flatMap(url => url ? [new URL(url).hostname] : []);
     setDomains(selected?.hosts.filter(host => !inferred.includes(host)).join(', ') ?? '');
     setError('');
@@ -61,11 +61,7 @@ export function PlatformSettings({ platforms, onChange, onClose }: {
       <label>平台首页
         <input className="input" type="url" required placeholder="https://www.example.com/" value={form.home}
           onChange={event => setForm({ ...form, home: event.target.value })} />
-      </label>
-      <label>搜索地址模板（可选）
-        <input className="input" placeholder="https://www.example.com/search?q={query}" value={form.searchUrlTemplate ?? ''}
-          onChange={event => setForm({ ...form, searchUrlTemplate: event.target.value })} />
-        <small>将搜索地址中的关键词替换为 {'{query}'}。留空时可在平台网页内手动搜索。</small>
+        <small>采集时会在网页的搜索框中输入关键词，请填写带搜索框的首页。</small>
       </label>
       <label>创作者中心（可选）
         <input className="input" type="url" placeholder="默认使用首页" value={form.creator ?? ''}

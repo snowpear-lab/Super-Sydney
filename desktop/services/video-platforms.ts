@@ -7,6 +7,7 @@ import type {
   VideoPublishPlatform
 } from '../shared.ts';
 import { writeFileAtomic } from './atomic-file.ts';
+export { isPlatformUrl } from './video-work-url.ts';
 
 export type VideoPublisherConfig = VideoPlatformConfigView & {
   partition: string;
@@ -31,7 +32,6 @@ export const VIDEO_PUBLISHER_CONFIGS: Record<VideoPublishPlatform, VideoPublishe
     home: 'https://www.douyin.com/',
     creator: 'https://creator.douyin.com/',
     upload: 'https://creator.douyin.com/creator-micro/content/upload',
-    searchUrlTemplate: 'https://www.douyin.com/search/{query}',
     hosts: ['douyin.com', 'douyincdn.com', 'byteimg.com'],
     titleSelectors: ['input[placeholder*="作品标题"]', 'input[placeholder*="标题"]'],
     bodySelectors: ['[contenteditable="true"]', 'textarea[placeholder*="描述"]', 'textarea'],
@@ -45,7 +45,6 @@ export const VIDEO_PUBLISHER_CONFIGS: Record<VideoPublishPlatform, VideoPublishe
     home: 'https://channels.weixin.qq.com/',
     creator: 'https://channels.weixin.qq.com/platform',
     upload: 'https://channels.weixin.qq.com/platform/post/create',
-    searchUrlTemplate: 'https://channels.weixin.qq.com/platform/search?keyword={query}',
     hosts: ['weixin.qq.com', 'wechat.com', 'qpic.cn'],
     titleSelectors: ['input[placeholder*="标题"]', 'input[placeholder*="作品名称"]'],
     bodySelectors: ['textarea[placeholder*="描述"]', '[contenteditable="true"]', 'textarea'],
@@ -60,7 +59,6 @@ export const VIDEO_PUBLISHER_CONFIGS: Record<VideoPublishPlatform, VideoPublishe
     home: 'https://www.xiaohongshu.com/explore',
     creator: 'https://creator.xiaohongshu.com/',
     upload: 'https://creator.xiaohongshu.com/publish/publish?source=official',
-    searchUrlTemplate: 'https://www.xiaohongshu.com/search_result?keyword={query}',
     hosts: ['xiaohongshu.com'],
     titleSelectors: ['input[placeholder*="填写标题"]', 'input[placeholder*="标题"]'],
     bodySelectors: ['.tiptap.ProseMirror[contenteditable="true"]', '.ProseMirror[contenteditable="true"]', '[contenteditable="true"]', 'textarea'],
@@ -75,7 +73,6 @@ export const VIDEO_PUBLISHER_CONFIGS: Record<VideoPublishPlatform, VideoPublishe
     home: 'https://www.bilibili.com/',
     creator: 'https://member.bilibili.com/platform/home',
     upload: 'https://member.bilibili.com/platform/upload/video/frame',
-    searchUrlTemplate: 'https://search.bilibili.com/all?keyword={query}',
     hosts: ['bilibili.com', 'bilivideo.com', 'hdslb.com'],
     titleSelectors: ['input[placeholder*="标题"]', '.video-title input', 'input.input-val'],
     bodySelectors: ['textarea[placeholder*="简介"]', 'textarea[placeholder*="描述"]', '.ql-editor[contenteditable="true"]', '[contenteditable="true"]', 'textarea'],
@@ -154,7 +151,6 @@ export function platformConfigView(config: VideoPublisherConfig): VideoPlatformC
     home: config.home,
     creator: config.creator,
     upload: config.upload,
-    searchUrlTemplate: config.searchUrlTemplate,
     hosts: [...config.hosts],
     builtin: config.builtin
   };
@@ -169,8 +165,7 @@ function customConfig(input: VideoPlatformConfigInput): VideoPublisherConfig {
   const home = normalizeHttpsUrl(input.home, '平台首页');
   const creator = normalizeHttpsUrl(input.creator || home, '创作者中心');
   const upload = normalizeHttpsUrl(input.upload || creator, '发布页面');
-  const searchUrlTemplate = normalizeSearchTemplate(input.searchUrlTemplate || '');
-  const hosts = new Set([home, creator, upload, searchUrlTemplate].filter(Boolean).map(value => new URL(value).hostname));
+  const hosts = new Set([home, creator, upload].map(value => new URL(value).hostname));
   for (const value of input.hosts ?? []) {
     const domain = value.trim().toLowerCase();
     if (!domain) continue;
@@ -179,7 +174,7 @@ function customConfig(input: VideoPlatformConfigInput): VideoPublisherConfig {
   }
   if (hosts.size > 12) throw new Error('每个平台最多允许 12 个域名');
   return {
-    id, label, home, creator, upload, searchUrlTemplate, hosts: [...hosts], builtin: false,
+    id, label, home, creator, upload, hosts: [...hosts], builtin: false,
     partition: `persist:sydney-video-publish-${id}`,
     titleSelectors: [], bodySelectors: [], fileSelectors: []
   };
@@ -191,35 +186,6 @@ function normalizeHttpsUrl(raw: unknown, label: string): string {
   try { url = new URL(value); } catch { throw new Error(`${label}网址格式不正确`); }
   if (url.protocol !== 'https:' || url.username || url.password) throw new Error(`${label}只支持不含账号密码的 https 地址`);
   return url.href;
-}
-
-function normalizeSearchTemplate(raw: string): string {
-  const value = String(raw).trim();
-  if (!value) return '';
-  if (value.split('{query}').length !== 2 || !/^https:\/\/[^/?#{}]+[/?#]/i.test(value)) {
-    throw new Error('搜索地址必须在域名后包含一个 {query}');
-  }
-  normalizeHttpsUrl(value.replace('{query}', 'test'), '搜索地址');
-  return value;
-}
-
-export function isPlatformUrl(config: VideoPlatformConfigView, value: string): boolean {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password &&
-      config.hosts.some(domain => url.hostname === domain || url.hostname.endsWith(`.${domain}`));
-  } catch {
-    return false;
-  }
-}
-
-export function platformSearchUrl(config: VideoPlatformConfigView, query: string): string {
-  const keyword = query.trim();
-  if (!keyword || keyword.length > 120) throw new Error('请输入 1–120 个字符的关键词');
-  if (!config.searchUrlTemplate) throw new Error(`${config.label}未设置搜索地址，请在网页内搜索`);
-  const url = config.searchUrlTemplate.replace('{query}', encodeURIComponent(keyword));
-  if (!isPlatformUrl(config, url)) throw new Error('搜索地址不属于所选平台');
-  return url;
 }
 
 function clickVisibleTextScript(labels: string[]): string {

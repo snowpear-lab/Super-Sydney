@@ -348,7 +348,6 @@ export type VideoPlatformConfigView = {
   home: string;
   creator: string;
   upload: string;
-  searchUrlTemplate: string;
   hosts: string[];
   builtin: boolean;
 };
@@ -358,7 +357,6 @@ export type VideoPlatformConfigInput = {
   home: string;
   creator?: string;
   upload?: string;
-  searchUrlTemplate?: string;
   hosts?: string[];
 };
 export type VideoCollectionAnchor = {
@@ -374,13 +372,25 @@ export type VideoCollectionAnchor = {
 export type VideoCollectionItem = VideoCollectionAnchor & {
   collectedAt: string;
   copyText: string;
+  copyPath?: string;
   videoPath: string;
-  status: 'collected' | 'video-unavailable' | 'failed';
+  status: 'collected' | 'video-unavailable' | 'copy-unavailable' | 'failed';
   error: string;
 };
 export type VideoCollectionViewState = VideoPublisherViewState;
-export type VideoCollectionProgress = { index: number; total: number; title: string };
-export type VideoCollectionBatch = { anchors: VideoCollectionAnchor[]; warnings: string[] };
+export type VideoCollectionProgress = {
+  index: number;
+  total: number;
+  title: string;
+  segments?: { completed: number; total: number };
+};
+export type VideoSearchResult = { platform: string; error: string };
+export type VideoPickerState = {
+  platform: string;
+  hosts: string[];
+  selected: string[];
+  remaining: number;
+};
 export type VideoCoverRatio = '9:16' | '3:4' | '4:3' | '16:9';
 export const COVER_RATIO_SPECS: Record<VideoCoverRatio, { width: number; height: number; label: string; fileSlug: string }> = {
   '9:16': { width: 1080, height: 1920, label: '9:16 竖屏全画幅', fileSlug: 'cover-9x16.jpg' },
@@ -1557,11 +1567,14 @@ export interface SydneyApi {
   setVideoCollectionViewBounds(bounds: SiteViewBounds | null): Promise<void>;
   videoCollectionViewGo(platform: string, action: 'home' | 'back' | 'reload'): Promise<VideoCollectionViewState>;
   openVideoCollectionSource(platform: string, url: string): Promise<VideoCollectionViewState>;
-  searchVideoPlatforms(platforms: string[], query: string): Promise<void>;
-  anchorVideoPages(platforms: string[]): Promise<VideoCollectionBatch>;
+  searchVideoPlatforms(platforms: string[], query: string): Promise<VideoSearchResult[]>;
+  setVideoPicker(enabled: boolean): Promise<VideoCollectionAnchor[]>;
+  removeVideoAnchors(ids: string[]): Promise<void>;
+  onVideoAnchorsChanged(callback: (anchors: VideoCollectionAnchor[]) => void): () => void;
   collectVideoSelection(ids: string[]): Promise<VideoCollectionItem[]>;
   listVideoCollection(): Promise<VideoCollectionItem[]>;
   revealCollectedVideo(id: string): Promise<void>;
+  revealCollectedCopy(id: string): Promise<void>;
   onVideoCollectionViewChanged(callback: (platform: string) => void): () => void;
   onVideoCollectionProgress(callback: (progress: VideoCollectionProgress) => void): () => void;
   getVideoPublisherView(platform: VideoPlatformId): Promise<VideoPublisherViewState>;

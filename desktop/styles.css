@@ -3729,8 +3729,7 @@ body, .app-shell, .workspace, .main-scroll, .titlebar { background: var(--bg); }
 .publisher-platform-tab { min-width: 0; overflow-wrap: anywhere; text-align: start; }
 .publisher-platform-tab small { flex: none; }
 .publisher-toolbar select.input { max-width: min(240px, 100%); }
-.video-platform-form, .video-platform-form label, .collector-panel, .collector-search, .collector-copy,
-.collector-list label > span { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 8px; }
+.video-platform-form, .video-platform-form label, .collector-panel, .collector-search, .collector-copy { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 8px; }
 .video-platform-form { gap: 14px; }
 .video-platform-form label { gap: 5px; color: var(--ink-soft); font-size: 13px; }
 .video-platform-form small, .collector-list small { color: var(--muted); font-size: 12px; }
@@ -3741,16 +3740,18 @@ body, .app-shell, .workspace, .main-scroll, .titlebar { background: var(--bg); }
 .collector-controls .button[aria-pressed="true"] { background: var(--primary-soft); color: var(--primary); }
 .collector-platforms { margin-block-end: 8px; }
 .collector-platforms .publisher-platform-tab { min-height: 36px; padding-block: 6px; }
+.collector-platforms .publisher-platform-tab .collector-attention { background: var(--warning-soft); color: var(--warning-ink); }
+.collector-warning { align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
+.collector-warning .button { flex: none; }
+.collector-progress { font-variant-numeric: tabular-nums; }
+.collector-panel .publisher-toolbar .button[aria-pressed="true"] { color: var(--success-ink); background: var(--success-soft); }
 .collector-panel .publisher-targets label { min-width: 0; overflow-wrap: anywhere; }
 .collector-page-title, .collector-progress { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
 .collector-page-title { flex: 1 1 60px; }
 .collector-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; padding: 0; list-style: none; }
-.collector-list li { display: flex; align-items: center; gap: 12px; padding: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); font-size: 13px; overflow-wrap: anywhere; }
-.collector-list li.is-selected { background: var(--primary-soft); border-color: var(--primary-line); }
-.collector-list label { flex: 1; display: flex; align-items: center; gap: 12px; min-width: 0; cursor: pointer; }
-.collector-list input { flex: none; margin: 0; accent-color: var(--primary); }
+.collector-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); font-size: 13px; overflow-wrap: anywhere; }
 .collector-list strong { font-size: 14px; }
-.collector-copy { flex: 1; }
+.collector-copy { flex: 1 1 260px; }
 .collector-copy p { margin: 0; white-space: pre-wrap; line-height: 1.65; }
 
 /* ── 应用更新说明卡片排版（过滤 GitHub Atom HTML 后按标题与列表展示） ── */

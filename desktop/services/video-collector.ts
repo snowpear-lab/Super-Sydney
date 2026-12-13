@@ -1,24 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import type {
-  VideoCollectionAnchor, VideoCollectionBatch, VideoCollectionItem, VideoCollectionProgress, VideoPlatformConfigView
+  VideoCollectionAnchor, VideoCollectionItem, VideoCollectionProgress, VideoPickerState, VideoSearchResult
 } from '../shared.ts';
 import { writeFileAtomic } from './atomic-file.ts';
-import { isPlatformUrl, type VideoPlatformRegistry } from './video-platforms.ts';
+import type { VideoPlatformRegistry } from './video-platforms.ts';
+import { workKey } from './video-work-url.ts';
 import {
-  cleanText, matchesSelectedWork, videoAnchors, VIDEO_ANCHOR_SCRIPT, VIDEO_DETAIL_READY, VIDEO_DETAIL_SCRIPT, type CollectionPage
+  fetchPlayback, isPlaybackUrl, MAX_VIDEO_BYTES, mediaChunks, RestrictedPlayback, saveHlsPlayback, type MediaFetch, type RemuxPlayback
+} from './video-collection-hls.ts';
+import {
+  cleanText, matchesSelectedWork, videoAnchor, videoDetailScripts, type CollectionPage
 } from './video-collection-dom.ts';
 
 type CollectionBrowser = {
-  search(platform: string, query: string): void;
-  readPage<T>(platform: string, script: string): Promise<{ url: string; data: T }>;
-  inspectCreatorDom<T>(platform: string, url: string, ready: string, script: string, timeout: number): Promise<{ finalUrl: string; data: T }>;
+  search(platform: string, query: string): Promise<void>;
+  inspectCollection(platform: string, url: string, ready: string, script: string, timeout: number,
+    consume: (finalUrl: string, data: CollectionPage, readBlob: (url: string) => Promise<Response>) => Promise<void>): Promise<void>;
 };
 
-type MediaFetch = (url: string, options: RequestInit, platform?: string) => Promise<Response>;
-const MAX_VIDEO_BYTES = 512 * 1024 * 1024;
 const MEDIA_HOSTS = new Map([
   ['douyin', ['douyinvod.com', 'douyincdn.com', 'bytecdn.cn']],
   ['shipinhao', ['finder.video.qq.com', 'video.qq.com']],
@@ -26,41 +26,110 @@ const MEDIA_HOSTS = new Map([
   ['bilibili', ['bilivideo.cn', 'bilivideo.com']]
 ]);
 
-function mediaUrl(config: VideoPlatformConfigView, media: unknown): string {
-  const hosts = [...config.hosts, ...(MEDIA_HOSTS.get(config.id) ?? [])];
-  return Array.isArray(media) ? media.find(value => typeof value === 'string' && value.length <= 8192 &&
-    isPlatformUrl({ ...config, hosts }, value) && !/\.(m3u8|mpd)(\?|$)/i.test(value)) ?? '' : '';
+function mediaUrls(hosts: string[], media: unknown, source: string): string[] {
+  const urls = new Set<string>();
+  if (Array.isArray(media)) for (const value of media.slice(0, 8)) {
+    if (typeof value !== 'string' || value.length > 8192) continue;
+    if (isPlaybackUrl(hosts, value) || value.startsWith(`blob:${new URL(source).origin}/`)) urls.add(value);
+  }
+  const rank = (url: string) => url.startsWith('blob:') ? 2 : /\.m3u8(?:[?#]|$)/i.test(url) ? 1 : 0;
+  return [...urls].sort((left, right) => rank(left) - rank(right));
 }
 
-export async function saveCollectionVideo(url: string, base: string, fetchMedia: MediaFetch): Promise<string> {
-  const signal = AbortSignal.timeout(120_000);
-  const response = await fetchMedia(url, { signal, credentials: 'include', redirect: 'error' });
-  if (!response.ok || !response.body || response.status === 206) throw new Error(`无法获取完整视频（HTTP ${response.status}）`);
-  const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-  const length = Number(response.headers.get('content-length'));
-  if (length > MAX_VIDEO_BYTES || (type && !['video/mp4', 'video/webm', 'video/quicktime', 'application/octet-stream'].includes(type))) {
-    await response.body.cancel();
-    throw new Error(length > MAX_VIDEO_BYTES ? '视频超过 512 MB' : '返回的内容不是支持的视频文件');
+function errorText(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).slice(0, 300);
+}
+
+async function hasVideoTrack(file: string, size: number, webm: boolean): Promise<boolean> {
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    if (webm) {
+      const header = Buffer.alloc(Math.min(size, 256 * 1024));
+      await handle.read(header, 0, header.length, 0);
+      return header.includes('webm') && ['V_VP8', 'V_VP9', 'V_AV1'].some(codec => header.includes(codec));
+    }
+    const header = Buffer.alloc(32);
+    let foundVideo = false;
+    let foundData = false;
+    let remaining = 4096;
+    const scan = async (start: number, end: number, parent: string): Promise<boolean> => {
+      for (let offset = start; offset + 8 <= end && remaining-- > 0;) {
+        const { bytesRead } = await handle.read(header, 0, Math.min(header.length, end - offset), offset);
+        if (bytesRead < 8) return false;
+        const type = header.toString('latin1', 4, 8);
+        const length = header.readUInt32BE(0);
+        const prefix = length === 1 ? 16 : 8;
+        if (bytesRead < prefix) return false;
+        const boxSize = length === 1 ? Number(header.readBigUInt64BE(8)) : length || end - offset;
+        if (boxSize < prefix || boxSize > end - offset) return false;
+        if (parent === '' && type === 'mdat' && boxSize > prefix) foundData = true;
+        if (parent === 'mdia' && type === 'hdlr' && Math.min(bytesRead, boxSize) >= prefix + 12 &&
+            header.toString('latin1', prefix + 8, prefix + 12) === 'vide') foundVideo = true;
+        if ((parent === '' && type === 'moov') || (parent === 'moov' && type === 'trak') || (parent === 'trak' && type === 'mdia')) {
+          if (!await scan(offset + prefix, offset + boxSize, type)) return false;
+        }
+        if (foundData && foundVideo) break;
+        offset += boxSize;
+      }
+      return true;
+    };
+    return await scan(0, size, '') && foundVideo && foundData;
+  } finally {
+    await handle.close();
   }
+}
+
+async function writeVideoFile(response: Response, type: string, temporary: string, signal: AbortSignal) {
+  if (type && !['video/mp4', 'video/webm', 'video/quicktime', 'application/octet-stream'].includes(type)) {
+    await response.body?.cancel();
+    throw new Error('返回的内容不是支持的视频文件');
+  }
+  let header = Buffer.alloc(0);
+  const content = async function* () {
+    for await (const chunk of mediaChunks(response, MAX_VIDEO_BYTES, '视频超过 512 MB')) {
+      if (header.length < 12) header = Buffer.concat([header, chunk.subarray(0, 12 - header.length)]);
+      yield chunk;
+    }
+  };
+  await fs.promises.writeFile(temporary, content(), { signal });
+  if (header.length < 12) throw new Error('视频文件不完整');
+  if (header.toString('ascii', 4, 8) === 'ftyp') return type === 'video/quicktime' ? 'mov' : 'mp4';
+  if (header.readUInt32BE(0) === 0x1a45dfa3) return 'webm';
+  throw new Error('未识别到 MP4、MOV 或 WebM 文件');
+}
+
+type PlaybackOptions = {
+  hosts: string[];
+  remux?: RemuxPlayback;
+  progress?: (completed: number, total: number) => void;
+};
+
+export async function saveCollectionVideo(url: string, base: string, fetchMedia: MediaFetch, options?: PlaybackOptions): Promise<string> {
   await fs.promises.mkdir(path.dirname(base), { recursive: true });
   const temporary = `${base}.part`;
-  let size = 0;
-  let header = Buffer.alloc(0);
+  const signal = AbortSignal.timeout(120_000);
+  const response = await fetchPlayback(fetchMedia, url, signal);
+  const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() || '';
   try {
-    await pipeline(Readable.fromWeb(response.body as import('node:stream/web').ReadableStream), async function* (source) {
-      for await (const chunk of source) {
-        size += chunk.length;
-        if (size > MAX_VIDEO_BYTES) throw new Error('视频超过 512 MB');
-        if (header.length < 12) header = Buffer.concat([header, chunk.subarray(0, 12 - header.length)]);
-        yield chunk;
+    let extension: string;
+    if (type.includes('mpegurl') || /\.m3u8(?:[?#]|$)/i.test(url)) {
+      if (!options?.remux || !isPlaybackUrl(options.hosts, url)) {
+        await response.body?.cancel();
+        throw new Error('当前播放清单无法合并为视频文件');
       }
-    }, fs.createWriteStream(temporary), { signal });
-    if (size < 12 || (length && length !== size)) throw new Error('视频文件不完整');
-    const extension = header.toString('ascii', 4, 8) === 'ftyp' ? (type === 'video/quicktime' ? 'mov' : 'mp4')
-      : header.readUInt32BE(0) === 0x1a45dfa3 ? 'webm' : '';
-    if (!extension) throw new Error('未识别到 MP4、MOV 或 WebM 文件');
+      await saveHlsPlayback(response, url, options.hosts, temporary, fetchMedia, signal, options.remux, options.progress);
+      extension = 'mp4';
+    } else extension = await writeVideoFile(response, type, temporary, signal);
+    const { size } = await fs.promises.stat(temporary);
+    if (size > MAX_VIDEO_BYTES) throw new Error('视频超过 512 MB');
+    if (!await hasVideoTrack(temporary, size, extension === 'webm')) throw new Error('文件缺少视频轨道或视频数据不完整');
     const target = `${base}.${extension}`;
-    await fs.promises.rename(temporary, target);
+    try {
+      await fs.promises.rename(temporary, target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+      await fs.promises.copyFile(temporary, target);
+    }
     return target;
   } finally {
     await fs.promises.rm(temporary, { force: true });
@@ -70,18 +139,25 @@ export async function saveCollectionVideo(url: string, base: string, fetchMedia:
 export class VideoCollector {
   private readonly file: string;
   private readonly directory: string;
+  private readonly legacyDirectory: string;
   private readonly registry: VideoPlatformRegistry;
   private readonly browser: CollectionBrowser;
   private readonly fetchMedia: MediaFetch;
+  private readonly remux?: RemuxPlayback;
   private readonly anchors = new Map<string, VideoCollectionAnchor>();
+  private readonly previousIds = new Map<string, string>();
   private active = false;
+  private picking = false;
 
-  constructor(dataDir: string, registry: VideoPlatformRegistry, browser: CollectionBrowser, fetchMedia: MediaFetch) {
+  constructor(dataDir: string, registry: VideoPlatformRegistry, browser: CollectionBrowser, fetchMedia: MediaFetch,
+    downloads = dataDir, remux?: RemuxPlayback) {
     this.file = path.join(dataDir, 'video-collection.json');
-    this.directory = path.join(dataDir, 'video-collection');
+    this.legacyDirectory = path.join(dataDir, 'video-collection');
+    this.directory = path.join(downloads, 'Super-Sydney', '视频采集');
     this.registry = registry;
     this.browser = browser;
     this.fetchMedia = fetchMedia;
+    this.remux = remux;
   }
 
   list(): VideoCollectionItem[] {
@@ -91,10 +167,27 @@ export class VideoCollector {
     return records.filter(item => item && /^[a-f0-9]{64}$/.test(item.id) && typeof item.url === 'string');
   }
 
+  private savedPath(item: VideoCollectionItem | undefined, kind: 'video' | 'copy'): string {
+    if (!item) return '';
+    const saved = kind === 'video' ? item.videoPath : item.copyPath;
+    if (!saved) return '';
+    const parsed = path.parse(saved);
+    if (!(kind === 'video' ? ['.mp4', '.mov', '.webm'] : ['.txt']).includes(parsed.ext)) return '';
+    const legacy = parsed.dir === this.legacyDirectory && parsed.name === item.id;
+    if (!legacy && (parsed.dir !== this.directory || !parsed.name.endsWith(`-${item.id.slice(0, 12)}`))) return '';
+    if (!fs.existsSync(saved)) return '';
+    return saved;
+  }
+
   videoPath(id: string): string {
-    const saved = this.list().find(item => item.id === id)?.videoPath;
-    if (!saved || !['mp4', 'mov', 'webm'].some(ext => saved === path.join(this.directory, `${id}.${ext}`)) ||
-        !fs.existsSync(saved)) throw new Error('未找到已采集的视频文件');
+    const saved = this.savedPath(this.list().find(item => item.id === id), 'video');
+    if (!saved) throw new Error('未找到已采集的视频文件');
+    return saved;
+  }
+
+  copyPath(id: string): string {
+    const saved = this.savedPath(this.list().find(item => item.id === id), 'copy');
+    if (!saved) throw new Error('未找到已采集的文案文件');
     return saved;
   }
 
@@ -106,42 +199,67 @@ export class VideoCollector {
     for (const [id, anchor] of this.anchors) if (anchor.platform === platform) this.anchors.delete(id);
   }
 
+  selection(): VideoCollectionAnchor[] {
+    return [...this.anchors.values()];
+  }
+
+  setPicker(enabled: boolean): void {
+    this.requireIdle();
+    if (enabled && !this.picking) {
+      this.previousIds.clear();
+      const platforms = new Map(this.registry.list().map(config => [config.id, config]));
+      for (const item of this.list()) {
+        const config = platforms.get(item.platform);
+        const key = config && videoAnchor(config, item)?.id;
+        if (key && key !== item.id && !this.previousIds.has(key)) this.previousIds.set(key, item.id);
+      }
+    }
+    this.picking = enabled === true;
+  }
+
+  pickerState(platform: string): VideoPickerState | null {
+    if (!this.picking || this.active) return null;
+    return {
+      platform, hosts: this.registry.get(platform).hosts,
+      selected: this.selection().filter(item => item.platform === platform).map(item => workKey(platform, item.url)),
+      remaining: 60 - this.anchors.size
+    };
+  }
+
+  toggle(platform: string, card: Partial<VideoCollectionAnchor>): void {
+    if (!this.picking || this.active) return;
+    const anchor = videoAnchor(this.registry.get(platform), card);
+    if (!anchor) return;
+    anchor.id = this.previousIds.get(anchor.id) ?? anchor.id;
+    if (!this.anchors.delete(anchor.id) && this.anchors.size < 60) this.anchors.set(anchor.id, anchor);
+  }
+
+  remove(ids: string[]): void {
+    this.requireIdle();
+    if (!Array.isArray(ids)) throw new Error('请指定要移除的锚点');
+    for (const id of ids) this.anchors.delete(id);
+  }
+
   private platforms(input: string[]) {
     if (!Array.isArray(input) || !input.length) throw new Error('请先选择平台');
     return [...new Set(input)].map(id => this.registry.get(id));
   }
 
-  search(platforms: string[], query: string): void {
+  async search(platforms: string[], query: string): Promise<VideoSearchResult[]> {
     this.requireIdle();
-    const targets = this.platforms(platforms);
-    if (targets.some(config => !config.searchUrlTemplate)) throw new Error('请先设置平台搜索地址');
-    for (const config of targets) {
-      this.browser.search(config.id, query);
-      this.clear(config.id);
-    }
-  }
-
-  async anchor(platforms: string[]): Promise<VideoCollectionBatch> {
-    this.requireIdle();
+    const keyword = cleanText(query, 121);
+    if (!keyword || keyword.length > 120) throw new Error('请输入 1–120 个字符的关键词');
     const targets = this.platforms(platforms);
     this.active = true;
     try {
-      const warnings: string[] = [];
-      const groups = await Promise.all(targets.map(async config => {
-        this.clear(config.id);
+      return await Promise.all(targets.map(async config => {
         try {
-          const { data, url } = await this.browser.readPage<CollectionPage>(config.id, VIDEO_ANCHOR_SCRIPT);
-          if (!isPlatformUrl(config, url)) throw new Error('当前地址不属于该平台');
-          const anchors = videoAnchors(config, data);
-          if (!anchors.length) throw new Error('未识别到作品，请打开视频详情后再锚定');
-          for (const item of anchors) this.anchors.set(item.id, item);
-          return anchors;
+          await this.browser.search(config.id, keyword);
+          return { platform: config.id, error: '' };
         } catch (error) {
-          warnings.push(`${config.label} · ${error instanceof Error ? error.message : String(error)}`);
-          return [];
+          return { platform: config.id, error: error instanceof Error ? error.message : String(error) };
         }
       }));
-      return { anchors: groups.flat(), warnings };
     } finally {
       this.active = false;
     }
@@ -161,11 +279,13 @@ export class VideoCollector {
       const blocked = new Map<string, string>();
       const results: VideoCollectionItem[] = [];
       for (const anchor of selected) {
-        report({ index: results.length + 1, total: selected.length, title: anchor.title });
+        const progress = { index: results.length + 1, total: selected.length, title: anchor.title };
+        report(progress);
         const previous = records.find(item => item.id === anchor.id);
-        const item = await this.readSelection(anchor, blocked, previous);
+        const item = await this.readSelection(anchor, blocked, previous, (completed, total) =>
+          report({ ...progress, segments: { completed, total } }));
         results.push(item);
-        if (previous?.status === 'collected' && item.status !== 'collected' && fs.existsSync(previous.videoPath)) continue;
+        if (previous && item.status === 'failed' && (this.savedPath(previous, 'video') || this.savedPath(previous, 'copy'))) continue;
         records = [item, ...records.filter(record => record.id !== item.id)];
         writeFileAtomic(this.file, JSON.stringify(records, null, 2));
       }
@@ -175,41 +295,62 @@ export class VideoCollector {
     }
   }
 
-  private async readSelection(anchor: VideoCollectionAnchor, blocked: Map<string, string>, previous?: VideoCollectionItem) {
+  private async readSelection(anchor: VideoCollectionAnchor, blocked: Map<string, string>, previous: VideoCollectionItem | undefined,
+    progress: PlaybackOptions['progress']) {
     const config = this.registry.get(anchor.platform);
     const item: VideoCollectionItem = {
-      ...anchor, collectedAt: new Date().toISOString(), copyText: anchor.description,
+      ...anchor, collectedAt: new Date().toISOString(), copyText: '',
       status: 'failed', videoPath: '', error: ''
     };
     try {
       if (blocked.has(config.id)) throw new Error(blocked.get(config.id));
-      const { finalUrl, data } = await this.browser.inspectCreatorDom<CollectionPage>(
-        config.id, anchor.url, VIDEO_DETAIL_READY, VIDEO_DETAIL_SCRIPT, 6500
-      );
-      if (data?.barrier) {
-        const reason = cleanText(data.barrier, 120);
-        blocked.set(config.id, reason);
-        throw new Error(reason);
-      }
-      if (!matchesSelectedWork(config, anchor.url, finalUrl)) throw new Error('详情页与所选作品不一致，请打开原作后重新锚定');
-      item.title = cleanText(data.title, 180) || anchor.title;
-      item.author = cleanText(data.author, 80) || anchor.author;
-      item.metrics = cleanText(data.metrics, 120) || anchor.metrics;
-      item.copyText = cleanText(data.copyText, 12000) || anchor.description;
-      item.status = 'video-unavailable';
-      const url = mediaUrl(config, data.media);
-      if (previous?.videoPath && fs.existsSync(previous.videoPath)) item.videoPath = this.videoPath(anchor.id);
-      else if (url) item.videoPath = await saveCollectionVideo(
-        url, path.join(this.directory, anchor.id),
-        (media, options) => this.fetchMedia(media, {
-          ...options,
-          headers: { ...(options.headers ?? {}), Referer: anchor.url }
-        }, config.id)
-      );
-      else throw new Error('网页未提供可保存的视频直链，已保留来源和可读取的文字');
-      item.status = 'collected';
+      const { ready, script } = videoDetailScripts(config.id);
+      await this.browser.inspectCollection(config.id, anchor.url, ready, script, 8500,
+        async (finalUrl, data, readBlob) => {
+          if (data?.barrier) {
+            const reason = cleanText(data.barrier, 120);
+            blocked.set(config.id, reason);
+            throw new Error(reason);
+          }
+          if (!matchesSelectedWork(config, anchor.url, finalUrl)) throw new Error('详情页与所选作品不一致，请打开原作后重新锚定');
+          item.title = cleanText(data.title, 180) || anchor.title;
+          item.author = cleanText(data.author, 80) || anchor.author;
+          item.metrics = cleanText(data.metrics, 120) || anchor.metrics;
+          item.copyText = cleanText(data.copyText, 12000) || previous?.copyText || anchor.description;
+          item.videoPath = this.savedPath(previous, 'video');
+          item.copyPath = this.savedPath(previous, 'copy');
+          const saved = item.videoPath || item.copyPath;
+          const name = `${config.label}-${item.title}`.replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+          const base = saved ? saved.slice(0, -path.extname(saved).length) : path.join(this.directory, `${name}-${anchor.id.slice(0, 12)}`);
+          const errors: string[] = [];
+          if (item.copyText) {
+            try {
+              writeFileAtomic(`${base}.txt`, `${item.copyText}\n`);
+              item.copyPath = `${base}.txt`;
+            } catch (error) {
+              errors.push(`文案写入失败，${errorText(error)}`);
+            }
+          } else errors.push('未读到作品文案');
+          if (!item.videoPath) {
+            let reason = cleanText(data.mediaError, 120) || '未找到可读取的播放源，可以打开原作核对后重试';
+            const hosts = [...config.hosts, ...(MEDIA_HOSTS.get(config.id) ?? [])];
+            for (const url of data.mediaError ? [] : mediaUrls(hosts, data.media, finalUrl)) {
+              try {
+                item.videoPath = await saveCollectionVideo(url, base, url.startsWith('blob:') ? readBlob : this.fetchMedia,
+                  { hosts, remux: this.remux, progress });
+                break;
+              } catch (error) {
+                reason = errorText(error);
+                if (error instanceof RestrictedPlayback) break;
+              }
+            }
+            if (!item.videoPath) errors.push(reason);
+          }
+          item.status = !item.videoPath ? 'video-unavailable' : errors.length ? 'copy-unavailable' : 'collected';
+          item.error = errors.join('。');
+        });
     } catch (error) {
-      item.error = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+      item.error = errorText(error);
     }
     return item;
   }

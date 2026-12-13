@@ -1,0 +1,24 @@
+export function isPlatformUrl(config: { hosts: string[] }, value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password &&
+      config.hosts.some(domain => url.hostname === domain || url.hostname.endsWith(`.${domain}`));
+  } catch {
+    return false;
+  }
+}
+
+export function workKey(platform: string, value: string): string {
+  const url = new URL(value);
+  let id = '';
+  if (platform === 'douyin') id = url.searchParams.get('modal_id') || url.pathname.match(/^\/video\/([\w-]+)/)?.[1] || '';
+  if (platform === 'xiaohongshu') id = url.pathname.match(/^\/(?:explore|search_result|discovery\/item)\/([\w-]+)/)?.[1] || '';
+  if (platform === 'bilibili') id = url.pathname.match(/^\/video\/([\w-]+)/)?.[1] || '';
+  if (id) return JSON.stringify([id, url.searchParams.get('p')]);
+  for (const key of ['utm_source', 'utm_medium', 'spm_id_from', 'vd_source', 'xsec_source', 'xsec_token']) {
+    url.searchParams.delete(key);
+  }
+  url.pathname = url.pathname.replace(/\/+$/, '');
+  url.searchParams.sort();
+  return url.href;
+}

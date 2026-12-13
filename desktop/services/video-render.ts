@@ -287,3 +287,12 @@ export async function runFfmpeg(tools: FfmpegTools, args: string[], timeoutMs = 
     throw new Error(`ffmpeg 合成失败：${error instanceof Error ? error.message : String(error)}`);
   }
 }
+
+export async function remuxCollectedVideo(source: string, format: 'mov' | 'mpegts', target: string): Promise<void> {
+  const tools = await resolveFfmpeg();
+  await runFfmpeg(tools, [
+    '-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror', '-n',
+    '-protocol_whitelist', 'file', '-f', format, '-i', source,
+    '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', target
+  ], 120_000);
+}

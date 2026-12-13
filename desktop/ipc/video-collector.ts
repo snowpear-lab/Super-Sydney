@@ -1,21 +1,29 @@
-import { ipcMain, net, session, shell } from 'electron';
+import { app, ipcMain, net, shell } from 'electron';
 import type { AppContext } from '../app-context';
 import type { SiteViewBounds, VideoPlatformConfigInput } from '../shared';
 import { VideoCollector } from '../services/video-collector';
+import { remuxCollectedVideo } from '../services/video-render';
 import type { VideoPlatformRegistry } from '../services/video-platforms';
 import type { VideoPublisherView } from '../services/video-publisher-view';
 
 export function registerVideoCollectorIpc(
   ctx: AppContext, registry: VideoPlatformRegistry, publisher: VideoPublisherView, view: VideoPublisherView
 ): void {
-  const collector = new VideoCollector(ctx.dataDir, registry, view, (url, options, platform) => {
-    const config = platform ? registry.get(platform) : null;
-    return config ? session.fromPartition(config.partition).fetch(url, options) : net.fetch(url, options);
+  const collector = new VideoCollector(ctx.dataDir, registry, view, (url, options) => net.fetch(url, options),
+    app.getPath('downloads'), remuxCollectedVideo);
+  const changed = () => {
+    view.refreshPicker();
+    ctx.window()?.webContents.send('video-collect:anchors-changed', collector.selection());
+  };
+  view.bindPicker(platform => collector.pickerState(platform), (platform, card) => {
+    collector.toggle(platform, card);
+    changed();
   });
   const reset = (id: string) => {
     collector.clear(id);
     view.resetPlatform(id);
     publisher.resetPlatform(id);
+    changed();
   };
   ipcMain.handle('video-platform:list', () => registry.views());
   ipcMain.handle('video-platform:save', (_event, input: VideoPlatformConfigInput) => {
@@ -39,10 +47,27 @@ export function registerVideoCollectorIpc(
     view.show(platform);
     return view.navigate(platform, { kind: 'url', value: url });
   });
-  ipcMain.handle('video-collect:search', (_event, platforms: string[], query: string) => collector.search(platforms, query));
-  ipcMain.handle('video-collect:anchor', (_event, platforms: string[]) => collector.anchor(platforms));
-  ipcMain.handle('video-collect:run', (_event, ids: string[]) =>
-    collector.collect(ids, progress => ctx.window()?.webContents.send('video-collect:progress', progress)));
+  ipcMain.handle('video-collect:search', async (_event, platforms: string[], query: string) => {
+    const search = collector.search(platforms, query);
+    view.refreshPicker();
+    try { return await search; } finally { view.refreshPicker(); }
+  });
+  ipcMain.handle('video-collect:picker', (_event, enabled: boolean) => {
+    collector.setPicker(enabled);
+    view.refreshPicker();
+    return collector.selection();
+  });
+  ipcMain.handle('video-collect:remove', (_event, ids: string[]) => {
+    collector.remove(ids);
+    changed();
+  });
+  ipcMain.handle('video-collect:run', async (_event, ids: string[]) => {
+    const items = await collector.collect(ids, progress => ctx.window()?.webContents.send('video-collect:progress', progress));
+    collector.remove(items.filter(item => item.status === 'collected').map(item => item.id));
+    changed();
+    return items;
+  });
   ipcMain.handle('video-collect:list', () => collector.list());
   ipcMain.handle('video-collect:reveal', (_event, id: string) => shell.showItemInFolder(collector.videoPath(id)));
+  ipcMain.handle('video-collect:reveal-copy', (_event, id: string) => shell.showItemInFolder(collector.copyPath(id)));
 }

@@ -5,6 +5,8 @@ import type { AppContext } from '../app-context';
 import type {
   OpsPlatformTask,
   SiteViewBounds,
+  VideoCollectionAnchor,
+  VideoPickerState,
   VideoPublishItemStatus,
   VideoPlatformId,
   VideoPublisherViewState
@@ -15,7 +17,9 @@ import { clampSiteBounds } from './site-config';
 import { checkDraftIdentity, draftBodyHash, draftEditorUrl, isDraftEditor, matchesDraft, type DraftFields } from './video-draft';
 import { listXhsAccounts } from './xhs-store';
 import { xhsPartitionName } from './xhs-view';
-import { isPlatformUrl, platformSearchUrl, type VideoPublisherConfig, VideoPlatformRegistry } from './video-platforms';
+import { isPlatformUrl, type VideoPublisherConfig, VideoPlatformRegistry } from './video-platforms';
+import { videoSearchScript, type SearchAttempt } from './video-search';
+import type { CollectionPage } from './video-collection-dom';
 
 const PAGE_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 240_000;
@@ -53,6 +57,10 @@ export class VideoPublisherView {
   private wanted = false;
   private attachedPlatform: VideoPlatformId | null = null;
   private filling = false;
+  private picker?: {
+    state: (platform: string) => VideoPickerState | null;
+    toggle: (platform: string, card: Partial<VideoCollectionAnchor>) => void;
+  };
 
   constructor(
     private readonly ctx: AppContext,
@@ -79,24 +87,55 @@ export class VideoPublisherView {
     }
   }
 
-  search(platform: string, query: string): void {
-    const url = platformSearchUrl(this.config(platform), query);
+  async search(platform: string, query: string): Promise<void> {
+    const config = this.config(platform);
     const current = this.ensureView(platform);
+    const contents = current.view.webContents;
     if (this.attachedPlatform !== platform) {
       current.view.setBounds(this.bounds ?? { x: 0, y: 0, width: 1280, height: 800 });
     }
-    void this.load(current, url);
+    const deadline = Date.now() + 18_000;
+    const script = videoSearchScript(query, config.hosts);
+    let missingSince = 0;
+    let triedHome = false;
+    if (!current.started || current.error || (!current.loading && !isPlatformUrl(config, contents.getURL()))) {
+      triedHome = true;
+      void this.load(current, config.home);
+    }
+    while (!contents.isDestroyed() && Date.now() < deadline) {
+      if (current.error) throw new Error(current.error);
+      if (!contents.isLoadingMainFrame() && isPlatformUrl(config, contents.getURL())) {
+        const before = contents.getURL();
+        const result: SearchAttempt = await contents.executeJavaScriptInIsolatedWorld(1024, [{ code: script }], true)
+          .catch(error => {
+            if (!contents.isDestroyed() && (contents.isLoadingMainFrame() || contents.getURL() !== before)) return { submitted: true };
+            throw error;
+          });
+        if (result.error) throw new Error(result.error);
+        if (result.submitted) return;
+        if (!triedHome && before !== config.home && contents.getURL() === before) {
+          missingSince ||= Date.now();
+          if (Date.now() - missingSince >= 1800) {
+            triedHome = true;
+            void this.load(current, config.home);
+          }
+        }
+      }
+      await wait(350);
+    }
+    throw new Error('未找到可用的搜索框，请在平台网页中手动搜索');
   }
 
-  async readPage<T>(platform: string, script: string): Promise<{ url: string; data: T }> {
-    const config = this.config(platform);
+  bindPicker(state: (platform: string) => VideoPickerState | null,
+    toggle: (platform: string, card: Partial<VideoCollectionAnchor>) => void): void {
+    this.picker = { state, toggle };
+  }
+
+  refreshPicker(platform = this.attachedPlatform): void {
+    if (!platform || !this.picker) return;
     const contents = this.liveContents(platform);
-    if (!contents || this.views.get(platform)?.loading) throw new Error('请等网页载入完成再锚定');
-    const url = contents.getURL();
-    if (!isPlatformUrl(config, url)) throw new Error('请先打开平台网页');
-    const data = await contents.executeJavaScript(script) as T;
-    if (url !== contents.getURL()) throw new Error('页面已切换，请重新锚定');
-    return { url, data };
+    if (!contents || !isPlatformUrl(this.config(platform), contents.getURL())) return;
+    contents.send('video-picker:state', platform === this.attachedPlatform ? this.picker.state(platform) : null);
   }
 
   state(platform: unknown = this.currentPlatform): VideoPublisherViewState {
@@ -289,6 +328,7 @@ export class VideoPublisherView {
   }
 
   private detach(view: WebContentsView): void {
+    if (this.picker && !view.webContents.isDestroyed()) view.webContents.send('video-picker:state', null);
     const win = this.liveWindow();
     if (win) {
       try { win.contentView.removeChildView(view); } catch { /* 已不在视图树上 */ }
@@ -317,17 +357,28 @@ export class VideoPublisherView {
         void this.load(current, saved && isPlatformUrl(config, saved) ? saved : config.home);
       }
     }
-    if (before !== this.attachedPlatform) this.notify();
+    if (before !== this.attachedPlatform) {
+      this.refreshPicker();
+      this.notify();
+    }
   }
 
   private ensureView(platform: VideoPlatformId): PlatformView {
     const existing = this.views.get(platform);
     if (existing && !existing.view.webContents.isDestroyed()) return existing;
     const config = this.config(platform);
-    const view = createPublisherView(config);
+    const view = createPublisherView(config, this.scope === 'video-collect');
     const current: PlatformView = { view, loading: false, error: '', started: false, navigation: 0 };
     const changed = () => { if (this.currentPlatform === platform) this.notify(platform); };
     const contents = view.webContents;
+    if (this.scope === 'video-collect') {
+      contents.on('dom-ready', () => this.refreshPicker(platform));
+      contents.ipc.on('video-picker:toggle', (event, card: Partial<VideoCollectionAnchor>) => {
+        if (event.senderFrame !== contents.mainFrame || this.attachedPlatform !== platform ||
+            !isPlatformUrl(config, contents.getURL()) || this.liveContents(platform) !== contents) return;
+        this.picker?.toggle(platform, card);
+      });
+    }
     contents.setWindowOpenHandler(({ url }) => {
       if (isPlatformUrl(config, url)) void this.load(current, url);
       else if (config.builtin && this.scope === 'video-publish' && /^https?:\/\//.test(url)) void openUrl(url);
@@ -508,6 +559,20 @@ export class VideoPublisherView {
     extractScript: string,
     timeoutMs = 22_000
   ): Promise<{ finalUrl: string; data: T }> {
+    return this.inspectPage<T, { finalUrl: string; data: T }>(platform, url, readyScript, extractScript,
+      timeoutMs, async (finalUrl, data) => ({ finalUrl, data }));
+  }
+
+  async inspectCollection(platform: string, url: string, ready: string, script: string, timeout: number,
+    consume: (finalUrl: string, data: CollectionPage, readBlob: (url: string) => Promise<Response>) => Promise<void>): Promise<void> {
+    return this.inspectPage<CollectionPage, void>(platform, url, ready, script, timeout,
+      (finalUrl, data, contents) => consume(finalUrl, data, media => readVideoBlob(contents, finalUrl, media)));
+  }
+
+  private async inspectPage<T, Result>(
+    platform: string, url: string, readyScript: string, extractScript: string, timeoutMs: number,
+    consume: (finalUrl: string, data: T, contents: WebContents) => Promise<Result>
+  ): Promise<Result> {
     const key = this.requirePlatform(platform);
     const config = this.config(key);
     if (!isPlatformUrl(config, url)) throw new Error(`不允许在${config.label}分区打开非官方域名：${url}`);
@@ -515,7 +580,11 @@ export class VideoPublisherView {
     const view = createPublisherView(config);
     view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
     const contents = view.webContents;
+    contents.setAudioMuted(true);
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    const read = (code: string, userGesture = false) => this.scope === 'video-collect'
+      ? contents.executeJavaScriptInIsolatedWorld(1025, [{ code }])
+      : contents.executeJavaScript(code, userGesture);
     const timeout = setTimeout(() => { if (!contents.isDestroyed()) contents.stop(); }, PAGE_TIMEOUT_MS);
     try {
       await contents.loadURL(url);
@@ -525,14 +594,16 @@ export class VideoPublisherView {
       while (Date.now() < deadline) {
         if (contents.isDestroyed()) throw new Error(`${config.label}视图已关闭`);
         try {
-          const ready = await contents.executeJavaScript(readyScript, true);
+          const ready = await read(readyScript, true);
           if (ready) break;
         } catch {}
         await wait(600);
       }
       if (!isPlatformUrl(config, contents.getURL())) throw new Error('页面已离开平台，已停止读取');
-      const data = await contents.executeJavaScript(extractScript) as T;
-      return { finalUrl: contents.getURL(), data };
+      const finalUrl = contents.getURL();
+      const data = await read(extractScript) as T;
+      if (finalUrl !== contents.getURL()) throw new Error('详情页已切换，请重试');
+      return await consume(finalUrl, data, contents);
     } finally {
       clearTimeout(timeout);
       if (!contents.isDestroyed()) contents.close();
@@ -540,10 +611,41 @@ export class VideoPublisherView {
   }
 }
 
-function createPublisherView(config: VideoPublisherConfig): WebContentsView {
+async function readVideoBlob(contents: WebContents, page: string, media: string): Promise<Response> {
+  if (!media.startsWith(`blob:${new URL(page).origin}/`)) throw new Error('视频来源与当前页面不一致');
+  const run = (code: string) => {
+    if (contents.isDestroyed() || contents.getURL() !== page) throw new Error('视频页面已切换，请重试');
+    return contents.executeJavaScriptInIsolatedWorld(1025, [{ code }]);
+  };
+  const info = await run(`(async () => {
+    const source = ${JSON.stringify(media)};
+    const response = await fetch(source, { signal: AbortSignal.timeout(120000) });
+    if (!response.ok || !response.body) return null;
+    globalThis.videoReader = response.body.getReader();
+    return { type: response.headers.get('content-type'), size: response.headers.get('content-length') };
+  })()`).catch(() => null);
+  if (!info) throw new Error('播放器使用动态媒体流，未找到可直接读取的完整视频');
+  const headers = new Headers();
+  if (info.type) headers.set('content-type', info.type);
+  if (info.size) headers.set('content-length', info.size);
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const chunk = await run('globalThis.videoReader.read()');
+      if (chunk.done) controller.close();
+      else controller.enqueue(new Uint8Array(chunk.value));
+    },
+    async cancel() {
+      if (!contents.isDestroyed() && contents.getURL() === page) await run('globalThis.videoReader.cancel()').catch(() => undefined);
+    }
+  });
+  return new Response(stream, { headers });
+}
+
+function createPublisherView(config: VideoPublisherConfig, picker = false): WebContentsView {
   const view = new WebContentsView({
     webPreferences: {
       partition: config.partition,
+      ...(picker ? { preload: path.join(__dirname, '../preload/video-picker.js') } : {}),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,

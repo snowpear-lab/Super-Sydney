@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { VideoPlatformRegistry, isPlatformUrl, platformSearchUrl } from '../services/video-platforms.ts';
+import { VideoPlatformRegistry, isPlatformUrl } from '../services/video-platforms.ts';
 import { VideoCollector, saveCollectionVideo } from '../services/video-collector.ts';
-import { VIDEO_ANCHOR_SCRIPT, VIDEO_DETAIL_READY, VIDEO_DETAIL_SCRIPT, matchesSelectedWork, videoAnchors, type CollectionPage } from '../services/video-collection-dom.ts';
+import { videoDetailScripts, matchesSelectedWork, videoAnchor, type CollectionPage } from '../services/video-collection-dom.ts';
+import { videoSearchScript } from '../services/video-search.ts';
 
 function environment(context: TestContext) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sydney-collection-'));
@@ -17,11 +18,25 @@ function environment(context: TestContext) {
 
 const input = {
   label: '示例平台', home: 'https://www.example.com', creator: 'https://creator.example.com/',
-  upload: 'https://upload.example.com/add', searchUrlTemplate: 'https://search.example.com/?keyword={query}',
+  upload: 'https://upload.example.com/add',
   hosts: ['media.example.com']
 };
 
-test('自定义平台保存后重启仍有独立分区，模板自动识别搜索域名，编辑不创建副本', context => {
+function mediaFile(handler = 'vide') {
+  const box = (kind: string, content: Buffer) => {
+    const header = Buffer.alloc(8);
+    header.writeUInt32BE(content.length + 8);
+    header.write(kind, 4);
+    return Buffer.concat([header, content]);
+  };
+  const track = box('hdlr', Buffer.concat([Buffer.alloc(8), Buffer.from(handler)]));
+  return Buffer.concat([
+    box('ftyp', Buffer.from('isom')), box('mdat', Buffer.from('payload')),
+    box('moov', box('trak', box('mdia', track)))
+  ]);
+}
+
+test('自定义平台不需要搜索模板，重启仍有独立分区，编辑不创建副本', context => {
   const { directory, registry } = environment(context);
   const saved = registry.save(input);
   const second = registry.save({ label: '第二站', home: input.home });
@@ -33,8 +48,7 @@ test('自定义平台保存后重启仍有独立分区，模板自动识别搜�
   assert.equal(config.partition, `persist:sydney-video-publish-${saved.id}`);
   assert.equal(config.builtin, false);
   assert.ok(isPlatformUrl(config, 'https://media.example.com/clip.mp4'));
-  assert.equal(platformSearchUrl(config, '  好 & ?  '), 'https://search.example.com/?keyword=%E5%A5%BD%20%26%20%3F');
-  assert.throws(() => platformSearchUrl(reopened.get(second.id), '内容'), /未设置搜索地址/);
+  assert.equal('searchUrlTemplate' in config, false);
   reopened.save({ ...saved, label: '新平台名' });
   assert.equal(reopened.get(saved.id).label, '新平台名');
   assert.equal(reopened.list().length, 6);
@@ -42,14 +56,23 @@ test('自定义平台保存后重启仍有独立分区，模板自动识别搜�
   assert.throws(() => new VideoPlatformRegistry(directory).get(saved.id), /未知/);
 });
 
-test('内置平台不可修改，拒绝错误的平台地址、域名、ID 和搜索模板', context => {
+test('旧版平台保留原有域名，忽略搜索网址模板', context => {
+  const { directory, registry } = environment(context);
+  fs.writeFileSync(path.join(directory, 'video-platforms.json'), JSON.stringify([{
+    ...input, id: 'custom-old', searchUrlTemplate: 'https://search.example.com/?q={query}', hosts: ['search.example.com']
+  }]));
+  const saved = registry.get('custom-old');
+  assert.ok(saved.hosts.includes('search.example.com'));
+  assert.equal('searchUrlTemplate' in saved, false);
+});
+
+test('内置平台不可修改，拒绝错误的平台地址、域名和 ID', context => {
   const { registry } = environment(context);
   assert.throws(() => registry.remove('bilibili'), /内置/);
   assert.throws(() => registry.save({ ...input, id: 'douyin' }), /内置/);
   for (const patch of [
     { id: '../bad' }, { id: '' }, { home: 'javascript:alert(1)' }, { home: 'https://user:pwd@example.com' },
-    { hosts: ['com'] }, { hosts: ['https://example.com'] }, { searchUrlTemplate: 'https://example.com/?q=plain' },
-    { searchUrlTemplate: 'https://{query}.example.com/' }, { searchUrlTemplate: 'https://example.com/{query}?q={query}' }
+    { hosts: ['com'] }, { hosts: ['https://example.com'] }
   ]) assert.throws(() => registry.save({ ...input, ...patch }));
   assert.equal(registry.views().length, 4);
 });
@@ -62,11 +85,11 @@ test('候选结果只读已渲染 DOM，登录及验证页停止，去重后只�
     { title: '  作品  ', url }, { title: '重复', url: `${url}?utm_source=other` },
     { title: '无效', url: 'https://evil-douyin.com/video/1' }, { title: '无效', url: 'file:///test' }
   ];
-  const anchors = videoAnchors(config, { cards });
-  assert.equal(anchors.length, 1);
-  assert.equal(anchors[0].title, '作品');
-  assert.throws(() => videoAnchors(config, { cards, barrier: '需要登录' }), /需要登录/);
-  for (const script of [VIDEO_ANCHOR_SCRIPT, VIDEO_DETAIL_READY, VIDEO_DETAIL_SCRIPT]) {
+  const anchors = cards.map(card => videoAnchor(config, card));
+  assert.equal(anchors[0]?.id, anchors[1]?.id);
+  assert.equal(anchors[0]?.title, '作品');
+  assert.deepEqual(anchors.slice(2), [null, null]);
+  for (const script of Object.values(videoDetailScripts('douyin'))) {
     const page = { location: { pathname: '/search' }, document: {
       body: { innerText: '请完成安全验证' }, querySelector: () => null, querySelectorAll: () => []
     } };
@@ -75,6 +98,94 @@ test('候选结果只读已渲染 DOM，登录及验证页停止，去重后只�
     else assert.match(result.barrier, /验证/);
     assert.doesNotMatch(script, /fetch\(|scrollTo\(|scrollBy\(|\.click\(/);
   }
+});
+
+test('从主播放器、延迟加载源和同一作品的公开元数据抓取，忽略下载按钮及推荐作品', () => {
+  const location = new URL('https://www.douyin.com/video/42');
+  const fields = new Map([['src', '/play/42.mp4'], ['data-hls-src', '/media/42.m3u8']]);
+  const player = {
+    currentSrc: 'https://www.douyin.com/play/42.mp4',
+    getBoundingClientRect: () => ({ left: 10, top: 10, width: 600, height: 400, right: 610, bottom: 410 }),
+    matches: () => false,
+    closest: () => null,
+    getAttribute: (key: string) => fields.get(key),
+    querySelectorAll: () => [{ getAttribute: (key: string) => key === 'src' ? '/alt/42.webm' : null }]
+  };
+  const entry = (id: number) => ({
+    url: `/video/${id}`, '@type': 'VideoObject', contentUrl: `/clip/${id}.mp4`, description: `作品 ${id}`
+  });
+  const schema = { closest: () => null, textContent: JSON.stringify({ '@graph': [entry(1), entry(42)] }) };
+  const page = {
+    URL, location, performance: { now: () => 100 }, innerHeight: 800, innerWidth: 1200, getComputedStyle: () => ({}),
+    document: {
+      baseURI: location.href,
+      head: { querySelector: (selector: string) => selector.includes('og:video:url') ? { content: '/og/42.mp4' } : null },
+      body: { innerText: '' },
+      querySelectorAll: (selector: string) => {
+        assert.doesNotMatch(selector, /\bdownload\b|a\[href/);
+        if (selector === 'video') return [player];
+        if (selector.startsWith('script[')) return [schema];
+        return [];
+      }
+    }
+  };
+  const { script, ready } = videoDetailScripts('douyin');
+  assert.equal(vm.runInNewContext(ready, page), true);
+  const result = vm.runInNewContext(script, page);
+  assert.deepEqual(Array.from(result.media), [
+    '/play/42.mp4', '/media/42.m3u8', '/alt/42.webm', '/clip/42.mp4', '/og/42.mp4'
+  ].map(part => new URL(part, location).href));
+  assert.equal(result.copyText, '作品 42');
+  player.matches = () => true;
+  const restricted = vm.runInNewContext(script, page);
+  assert.equal(restricted.media.length, 0);
+  assert.match(restricted.mediaError, /限制/);
+  assert.equal(restricted.copyText, '作品 42');
+});
+
+test('站内搜索只向搜索框输入原文，触发平台控件，不构造网址或提交无关表单', async () => {
+  const keyword = `夏天 & 中文 "'); location.href='x'`;
+  const events: string[] = [];
+  let value = '';
+  const box = {
+    getBoundingClientRect: () => ({ width: 250, height: 36 }),
+    matches: (selector: string) => selector.includes('[type="search"]'),
+    closest: (selector: string) => selector.startsWith('form,') ? { querySelectorAll: () => [button] } : null
+  };
+  const button = { ...box, innerText: '搜索', getAttribute: () => null, click: () => events.push('click') };
+  class Input {
+    type = 'search';
+    isConnected = true;
+    get value() { return value; }
+    set value(next: string) { value = next; }
+    getAttribute() { return ''; }
+    focus() {}
+    dispatchEvent(event: Event) { events.push(event.type); }
+  }
+  const field = Object.assign(new Input(), box);
+  const page = {
+    location: new URL('https://www.example.com/'), document: {
+      body: { innerText: '' }, querySelectorAll: (selector: string) => selector.startsWith('input,') ? [field] : []
+    }, getComputedStyle: () => ({}), HTMLInputElement: Input, InputEvent: Event, Event, setTimeout
+  };
+  const script = videoSearchScript(keyword, ['example.com']);
+  assert.equal((await vm.runInNewContext(script, page)).submitted, true);
+  assert.equal(value, keyword);
+  assert.deepEqual(events, ['input', 'change', 'click']);
+  assert.equal(page.location.href, 'https://www.example.com/');
+  const form = {
+    querySelectorAll: () => [button],
+    requestSubmit: () => assert.fail('应优先使用同一表单中位于输入框外层的搜索按钮')
+  };
+  field.closest = (selector: string) => selector === 'form' ? form : selector.startsWith('form,') ? { querySelectorAll: () => [] } : null;
+  events.length = 0;
+  assert.equal((await vm.runInNewContext(script, page)).submitted, true);
+  assert.deepEqual(events, ['input', 'change', 'click']);
+  page.document.body.innerText = '请完成安全验证';
+  assert.match((await vm.runInNewContext(script, page)).error, /验证/);
+  page.location = new URL('https://other.example.org/');
+  assert.match((await vm.runInNewContext(script, page)).error, /离开/);
+  assert.equal(events.length, 3);
 });
 
 test('作品详情只接受同一作品，拒绝重定向的推荐视频和不同分集', context => {
@@ -99,55 +210,125 @@ function fixture(context: TestContext) {
   const media: string[] = [];
   const searches: string[] = [];
   const details = new Map<string, CollectionPage>();
+  const redirects = new Map<string, string>();
   const collector = new VideoCollector(directory, registry, {
-    search(platform, query) { searches.push(platformSearchUrl(registry.get(platform), query)); },
-    async readPage<Result>(platform: string) {
-      const url = registry.get(platform).home;
-      const cards = [1, 2].map(index => ({ title: `作品 ${index}`, url: `${url}video/${index}` }));
-      return { url, data: { cards } as Result };
+    async search(platform, query) {
+      if (platform === 'shipinhao') throw new Error('请登录');
+      searches.push(`${platform} ${query}`);
     },
-    async inspectCreatorDom<Result>(_platform: string, url: string) {
+    async inspectCollection(_platform, url, _ready, _script, _timeout, consume) {
       inspected.push(url);
-      return { finalUrl: url, data: (details.get(url) ?? {}) as Result };
+      await consume(redirects.get(url) ?? url, details.get(url) ?? {}, async blob => {
+        media.push(blob);
+        return new Response(mediaFile(), { headers: { 'content-type': 'video/mp4' } });
+      });
     }
   }, async (url, options) => {
-    assert.equal(options.credentials, 'include');
+    assert.equal(options.credentials, 'omit');
     assert.equal(options.redirect, 'error');
     media.push(url);
-    return new Response('0000ftypisom0000', { headers: { 'content-type': 'video/mp4' } });
+    if (url.endsWith('/missing.mp4')) return new Response(null, { status: 404 });
+    return new Response(mediaFile(), { headers: { 'content-type': 'video/mp4' } });
   });
-  return { collector, details, media, inspected, searches, directory };
+  const pick = (platform: string, index: number) => collector.toggle(platform, {
+    title: `作品 ${index}`, url: new URL(`/video/${index}`, registry.get(platform).home).href
+  });
+  return { collector, details, media, inspected, searches, directory, registry, pick, redirects };
 }
 
-test('跨平台搜索和锚定不打开详情，确认后仅处理所选作品并复用已保存文件', async context => {
-  const { collector, details, media, inspected, searches } = fixture(context);
-  const platforms = ['douyin', 'bilibili'];
-  collector.search(platforms, '夏天');
-  assert.equal(searches.length, 2);
-  const { anchors } = await collector.anchor(platforms);
-  assert.equal(anchors.length, 4);
+test('跨平台站内搜索互不影响，锚点由每次点击产生，取消或移除后不能再下载', async context => {
+  const { collector, registry, searches, pick } = fixture(context);
+  const custom = registry.save(input);
+  const results = await collector.search(['douyin', 'shipinhao', custom.id, 'douyin'], '  夏天 &  ?  ');
+  assert.deepEqual(searches, ['douyin 夏天 &  ?', `${custom.id} 夏天 &  ?`]);
+  assert.match(results[1].error, /登录/);
+  await assert.rejects(collector.search(['douyin'], ' '), /关键词/);
+  await assert.rejects(collector.search(['douyin'], 'a'.repeat(121)), /关键词/);
+  pick('douyin', 1);
+  assert.deepEqual(collector.selection(), []);
+  collector.setPicker(true);
+  pick('douyin', 1);
+  pick('douyin', 2);
+  pick('bilibili', 1);
+  assert.equal(collector.pickerState('douyin')?.selected.length, 2);
+  const original = collector.selection();
+  collector.toggle('douyin', { url: 'https://www.douyin.com/search/q?modal_id=1', title: '已选作品' });
+  collector.toggle('douyin', { url: 'https://evil.example/video/20', title: '无效' });
+  await collector.search(['douyin'], '冬天');
+  assert.deepEqual(collector.selection(), original.slice(1));
+  collector.setPicker(false);
+  assert.equal(collector.pickerState('douyin'), null);
+  collector.remove([original[1].id]);
+  assert.deepEqual(collector.selection(), original.slice(2));
+  await assert.rejects(collector.collect([original[1].id], () => {}), /失效/);
+  collector.clear('bilibili');
+  assert.deepEqual(collector.selection(), []);
+});
+
+test('最多锚定 60 条，已满仍可取消', context => {
+  const { collector, pick } = fixture(context);
+  collector.setPicker(true);
+  for (let index = 1; index <= 61; index++) pick('douyin', index);
+  assert.equal(collector.selection().length, 60);
+  pick('douyin', 1);
+  assert.equal(collector.pickerState('douyin')?.remaining, 1);
+});
+
+test('跨平台搜索和选片不打开详情，确认后仅下载所选作品和同名 TXT，复用视频', async context => {
+  const { collector, details, media, inspected, pick } = fixture(context);
+  await collector.search(['douyin', 'bilibili'], '夏天');
+  collector.setPicker(true);
+  pick('douyin', 1);
+  pick('bilibili', 2);
+  const anchors = collector.selection();
   assert.deepEqual(inspected, []);
   assert.deepEqual(collector.list(), []);
   await assert.rejects(collector.collect([], () => {}), /勾选/);
   await assert.rejects(collector.collect([anchors[0].id, 'forged'], () => {}), /失效/);
   assert.deepEqual(inspected, []);
-  const selected = anchors[2];
-  details.set(selected.url, { title: '详细标题', copyText: '一段文案', media: ['https://cdn.bilivideo.com/video.mp4'] });
+  const selected = anchors[1];
+  details.set(selected.url, { title: '详细/标题', copyText: '一段文案\n第二行', media: ['https://cdn.bilivideo.com/video.mp4'] });
   const result = await collector.collect([selected.id, selected.id], progress => assert.equal(progress.total, 1));
   assert.deepEqual(inspected, [selected.url]);
   assert.equal(result[0].status, 'collected');
-  assert.equal(result[0].copyText, '一段文案');
+  assert.equal(result[0].copyText, '一段文案\n第二行');
   assert.ok(fs.existsSync(collector.videoPath(selected.id)));
+  assert.equal(collector.copyPath(selected.id), collector.videoPath(selected.id).replace('.mp4', '.txt'));
+  assert.equal(fs.readFileSync(collector.copyPath(selected.id), 'utf8'), '一段文案\n第二行\n');
   await collector.collect([selected.id], () => {});
   assert.equal(collector.list().length, 1);
   assert.equal(media.length, 1);
-  collector.search(platforms, '冬天');
-  await assert.rejects(collector.collect([selected.id], () => {}), /失效/);
+});
+
+test('从搜索结果重选旧版采集的作品时，复用原记录及视频，补存同名 TXT', async context => {
+  const { collector, directory, details, media } = fixture(context);
+  const id = 'b'.repeat(64);
+  const videoPath = path.join(directory, 'video-collection', `${id}.mp4`);
+  fs.mkdirSync(path.dirname(videoPath));
+  fs.writeFileSync(videoPath, mediaFile());
+  fs.writeFileSync(path.join(directory, 'video-collection.json'), JSON.stringify([{
+    id, platform: 'douyin', title: '旧作品', url: 'https://www.douyin.com/video/42',
+    copyText: '上次的文案', videoPath, status: 'collected'
+  }]));
+  const url = 'https://www.douyin.com/search/key?modal_id=42';
+  collector.setPicker(true);
+  collector.toggle('douyin', { url, title: '新搜索结果' });
+  assert.equal(collector.selection()[0].id, id);
+  details.set(url, { media: ['https://www.douyin.com/new.mp4'] });
+  const [row] = await collector.collect([id], () => {});
+  assert.equal(row.status, 'collected');
+  assert.equal(collector.list().length, 1);
+  assert.equal(collector.videoPath(id), videoPath);
+  assert.equal(collector.copyPath(id), videoPath.replace('.mp4', '.txt'));
+  assert.equal(fs.readFileSync(collector.copyPath(id), 'utf8'), '上次的文案\n');
+  assert.deepEqual(media, []);
 });
 
 test('遇到登录墙停止该平台，其他平台无直链时保留来源与文案，不下载站外内容', async context => {
-  const { collector, details, media, inspected } = fixture(context);
-  const { anchors } = await collector.anchor(['douyin', 'bilibili']);
+  const { collector, details, media, inspected, pick } = fixture(context);
+  collector.setPicker(true);
+  for (const platform of ['douyin', 'bilibili']) for (const index of [1, 2]) pick(platform, index);
+  const anchors = collector.selection();
   details.set(anchors[0].url, { barrier: '请登录' });
   details.set(anchors[2].url, { copyText: '可读文案', media: ['blob:video', 'https://outside.example.com/file.mp4'] });
   const items = await collector.collect(anchors.map(item => item.id), () => {});
@@ -155,15 +336,119 @@ test('遇到登录墙停止该平台，其他平台无直链时保留来源与�
   assert.equal(inspected.includes(anchors[1].url), false);
   assert.deepEqual(items.map(item => item.status), ['failed', 'failed', 'video-unavailable', 'video-unavailable']);
   assert.equal(items[2].copyText, '可读文案');
+  assert.equal(fs.readFileSync(collector.copyPath(items[2].id), 'utf8'), '可读文案\n');
   assert.equal(items[2].url, anchors[2].url);
   assert.deepEqual(media, []);
 });
 
-test('拒绝 HTML、残缺和超限的下载，临时文件不会被当作成片', async context => {
+test('直链失败时尝试同源视频 Blob，拒绝站外 Blob 和错位详情，不把只有视频算成完整下载', async context => {
+  const { collector, pick, details, media, redirects } = fixture(context);
+  collector.setPicker(true);
+  pick('douyin', 1);
+  pick('douyin', 2);
+  const [first, second] = collector.selection();
+  const blob = 'blob:https://www.douyin.com/sample';
+  details.set(first.url, { media: ['blob:https://outside.invalid/x', blob, 'https://www.douyin.com/missing.mp4'] });
+  redirects.set(second.url, first.url);
+  const results = await collector.collect([first.id, second.id], () => {});
+  assert.deepEqual(media, ['https://www.douyin.com/missing.mp4', blob]);
+  assert.equal(results[0].status, 'copy-unavailable');
+  assert.ok(fs.existsSync(collector.videoPath(first.id)));
+  assert.throws(() => collector.copyPath(first.id), /未找到/);
+  assert.equal(results[1].status, 'failed');
+  assert.match(results[1].error, /不一致/);
+  details.set(first.url, { copyText: '补充文案' });
+  assert.equal((await collector.collect([first.id], () => {}))[0].status, 'collected');
+  assert.equal(media.length, 2);
+});
+
+test('确认后只抓取播放源，合并未加密点播分片，报告进度并清理中间文件', async context => {
+  const { directory, registry } = environment(context);
+  const origin = 'https://media.douyinvod.com';
+  const main = `${origin}/work/index.m3u8`;
+  const calls: string[] = [];
+  const progress: number[] = [];
+  const files = new Map([
+    [main, '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=500\nhigh/list.m3u8'],
+    [`${origin}/work/high/list.m3u8`, '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:1,\na.m4s\n#EXTINF:1,\n../b.m4s\n#EXT-X-ENDLIST'],
+    [`${origin}/work/high/init.mp4`, 'init'], [`${origin}/work/high/a.m4s`, 'part1'], [`${origin}/work/b.m4s`, 'part2']
+  ]);
+  const collector = new VideoCollector(directory, registry, {
+    async search() {},
+    async inspectCollection(_platform, url, _ready, _script, _timeout, consume) {
+      await consume(url, {
+        copyText: '作品正文', media: [`${origin}/download/42.mp4`, `${origin}/42.mp4?download=1`, main]
+      }, async () => { throw new Error('不应读取 Blob'); });
+    }
+  }, async (url, options) => {
+    calls.push(url);
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'error');
+    assert.ok(files.has(url));
+    return new Response(files.get(url), {
+      headers: { 'content-type': url.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp4' }
+    });
+  }, directory, async (source, format, target) => {
+    assert.equal(format, 'mov');
+    assert.equal(fs.readFileSync(source, 'utf8'), 'initpart1part2');
+    fs.writeFileSync(target, mediaFile());
+  });
+  collector.setPicker(true);
+  collector.toggle('douyin', { title: '作品', url: 'https://www.douyin.com/video/42' });
+  assert.deepEqual(calls, []);
+  const [result] = await collector.collect(collector.selection().map(row => row.id), state => {
+    if (state.segments) progress.push(state.segments.completed);
+  });
+  assert.equal(result.status, 'collected', result.error);
+  assert.deepEqual(calls, [...files.keys()]);
+  assert.deepEqual(progress, [0, 1, 2]);
+  assert.equal(fs.readFileSync(collector.copyPath(result.id), 'utf8'), '作品正文\n');
+  assert.deepEqual(fs.readdirSync(path.dirname(result.videoPath)).map(file => path.extname(file)).sort(), ['.mp4', '.txt']);
+});
+
+test('拒绝直播、加密清单和未授权域名，分片失败不会留下半成品', async context => {
+  const { directory } = environment(context);
+  const url = 'https://media.example.com/stream';
+  for (const [playlist, expected, requestedPart] of [
+    ['#EXTINF:2,\npart.ts', /直播/],
+    ['#EXT-X-KEY:METHOD=AES-128,URI="key"\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST', /加密/],
+    ['#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES,URI="key"\n#EXT-X-STREAM-INF:BANDWIDTH=2\nvideo.m3u8', /加密/],
+    ['#EXTINF:1,\nfirst.ts\n#EXTINF:1,\nhttps://outside.invalid/test.ts\n#EXT-X-ENDLIST', /未允许/],
+    ['#EXTINF:1,\nfile:///a.ts\n#EXT-X-ENDLIST', /未允许/],
+    ['#EXTINF:1,\npart.ts\n#EXT-X-ENDLIST', /限制访问/, 'https://media.example.com/part.ts']
+  ] as const) {
+    const calls: string[] = [];
+    await assert.rejects(saveCollectionVideo(url, path.join(directory, 'clip'), async target => {
+      calls.push(target);
+      if (target !== url) return new Response(null, { status: 403 });
+      return new Response(`#EXTM3U\n${playlist}`, { headers: { 'content-type': 'application/x-mpegurl' } });
+    }, {
+      hosts: ['media.example.com'], remux: async () => assert.fail('不应合并不完整的媒体')
+    }), expected);
+    assert.deepEqual(calls, requestedPart ? [url, requestedPart] : [url]);
+    assert.deepEqual(fs.readdirSync(directory), []);
+  }
+});
+
+test('只接受包含整个文件的范围响应', async context => {
+  const { directory } = environment(context);
+  const video = mediaFile();
+  const base = path.join(directory, 'range');
+  const response = (last: number) => new Response(video, {
+    status: 206, headers: { 'content-type': 'video/mp4', 'content-range': `bytes 0-${last}/${video.length}` }
+  });
+  await assert.rejects(saveCollectionVideo('https://example.com/test', base, async () => response(30)), /完整/);
+  const file = await saveCollectionVideo('https://example.com/test', base, async () => response(video.length - 1));
+  assert.deepEqual(fs.readFileSync(file), video);
+});
+
+test('拒绝 HTML、纯音频、残缺和超限的下载，临时文件不会被当作成片', async context => {
   const { directory } = environment(context);
   for (const response of [
     new Response('<html></html>', { headers: { 'content-type': 'video/mp4' } }),
     new Response('bad', { headers: { 'content-type': 'text/html' } }),
+    new Response(mediaFile('soun'), { headers: { 'content-type': 'video/mp4' } }),
+    new Response(mediaFile().subarray(0, -1), { headers: { 'content-type': 'video/mp4' } }),
     new Response('0000ftypisom', { headers: { 'content-type': 'video/mp4', 'content-length': '200' } }),
     new Response('0000ftypisom', { headers: { 'content-length': '600000000' } })
   ]) {

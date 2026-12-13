@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import type { VideoCollectionAnchor, VideoCollectionItem, VideoCollectionProgress } from '../../shared';
+import { useEffect, useState } from 'react';
+import type { VideoCollectionAnchor, VideoCollectionItem, VideoCollectionProgress, VideoSearchResult } from '../../shared';
 import { Icon, readableError, shortTime } from '../ui';
 import type { PlatformControls } from './PlatformSettings';
 import { usePlatformBrowser } from './usePlatformBrowser';
 
-const statusLabels = { collected: '视频已保存', 'video-unavailable': '未保存视频', failed: '读取失败' };
+const statusLabels = { collected: '视频已保存', 'video-unavailable': '未保存视频', 'copy-unavailable': '仅保存视频', failed: '读取失败' };
 type Pane = 'web' | 'anchors' | 'history';
 
 export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBusyChange }: PlatformControls & {
@@ -15,35 +15,28 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
   const [pane, setPane] = useState<Pane>('web');
   const [query, setQuery] = useState('');
   const [excluded, setExcluded] = useState<string[]>([]);
-  const [searched, setSearched] = useState<string[]>([]);
+  const [searched, setSearched] = useState<VideoSearchResult[]>([]);
+  const [picking, setPicking] = useState(false);
   const [anchors, setAnchors] = useState<VideoCollectionAnchor[]>([]);
-  const [checked, setChecked] = useState<string[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [history, setHistory] = useState<VideoCollectionItem[]>([]);
   const [busy, setBusy] = useState('');
   const [progress, setProgress] = useState<VideoCollectionProgress | null>(null);
-  const previousPlatforms = useRef(platforms);
   const {
     active, viewState, setViewState, selectPlatform, showExpanded, setExpanded, panelRef, stageRef, expandButtonRef
   } = usePlatformBrowser('collect', platforms, overlay || pane !== 'web', notify);
   const platform = active?.id ?? 'douyin';
-  const targets = platforms.filter(item => item.searchUrlTemplate && !excluded.includes(item.id)).map(item => item.id);
+  const targets = platforms.filter(item => !excluded.includes(item.id)).map(item => item.id);
+  const searchError = searched.find(item => item.platform === platform)?.error;
   const reportError = (reason: unknown) => notify(readableError(reason));
 
   useEffect(() => {
     void window.sydney.listVideoCollection().then(setHistory).catch(reason => notify(readableError(reason)));
-    return window.sydney.onVideoCollectionProgress(setProgress);
+    const stopProgress = window.sydney.onVideoCollectionProgress(setProgress);
+    const stopSelection = window.sydney.onVideoAnchorsChanged(setAnchors);
+    void window.sydney.setVideoPicker(false).then(setAnchors).catch(reason => notify(readableError(reason)));
+    return () => { stopProgress(); stopSelection(); };
   }, [notify]);
-
-  useEffect(() => {
-    const changed = previousPlatforms.current.filter(item => !platforms.includes(item)).map(item => item.id);
-    previousPlatforms.current = platforms;
-    if (!changed.length) return;
-    const remaining = anchors.filter(item => !changed.includes(item.platform));
-    setAnchors(remaining);
-    setChecked(current => current.filter(id => remaining.some(item => item.id === id)));
-    setSearched(current => current.filter(id => !changed.includes(id)));
-  }, [platforms]);
 
   const run = async (name: string, action: () => Promise<void>) => {
     if (busy) return;
@@ -65,33 +58,29 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
     setPane(next);
     panelRef.current?.scrollIntoView({ block: 'start' });
   };
+  const enablePicker = async (enabled: boolean) => {
+    setAnchors(await window.sydney.setVideoPicker(enabled));
+    setPicking(enabled);
+  };
   const search = (ids: string[]) => void run('search', async () => {
     if (!query.trim() || !ids.length) return;
-    await window.sydney.searchVideoPlatforms(ids, query.trim());
-    setSearched(ids);
-    setWarnings([]);
-    setAnchors([]);
-    setChecked([]);
-    switchPane('web');
-    selectPlatform(ids.includes(platform) ? platform : ids[0]);
+    if (pane !== 'web') switchPane('web');
+    selectPlatform(ids.includes(platform) ? platform : ids[0], pane === 'web');
+    setSearched([]);
+    const results = await window.sydney.searchVideoPlatforms(ids, query.trim());
+    setSearched(results);
+    await enablePicker(true);
   });
-  const anchor = (ids: string[]) => void run('anchor', async () => {
-    const batch = await window.sydney.anchorVideoPages(ids);
-    const remaining = anchors.filter(item => !ids.includes(item.platform));
-    setAnchors([...remaining, ...batch.anchors]);
-    setChecked(current => current.filter(id => remaining.some(item => item.id === id)));
-    setWarnings(batch.warnings);
-    switchPane('anchors');
-  });
+  const remove = (items: VideoCollectionAnchor[]) => void run('remove', () =>
+    window.sydney.removeVideoAnchors(items.map(item => item.id)));
   const collect = () => void run('collect', async () => {
-    const items = await window.sydney.collectVideoSelection(checked);
+    const items = await window.sydney.collectVideoSelection(anchors.map(item => item.id));
     setHistory(await window.sydney.listVideoCollection());
-    setChecked([]);
-    const saved = items.filter(item => item.status === 'collected').length;
-    const failed = items.filter(item => item.status === 'failed').length;
-    setWarnings(items.filter(item => item.status === 'failed').map(item => `${item.platformLabel} · ${item.title} · ${item.error}`));
+    const saved = items.filter(item => item.videoPath).length;
+    const texts = items.filter(item => item.copyPath).length;
+    setWarnings(items.filter(item => item.error).map(item => `${item.platformLabel} · ${item.title} · ${item.error}`));
     switchPane('history');
-    notify(`已保存 ${saved} 条视频，${items.length - saved - failed} 条仅保留文字或来源，${failed} 条读取失败`);
+    notify(`已保存 ${saved} 个视频文件和 ${texts} 份文案`);
   });
   const source = (item: VideoCollectionAnchor) => void run('source', async () => {
     if (!platforms.some(entry => entry.id === item.platform)) throw new Error('该平台已移除，可复制来源地址');
@@ -104,26 +93,24 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
     setViewState(await window.sydney.videoCollectionViewGo(platform, action));
   });
   const copy = (text: string) => void navigator.clipboard.writeText(text).then(() => notify('已复制')).catch(reportError);
-  const toggle = (id: string) => setChecked(current => current.includes(id)
-    ? current.filter(value => value !== id) : [...current, id]);
 
   return <section className="collector-panel" ref={panelRef} aria-label="视频数据采集">
     <form className="collector-search" onSubmit={event => { event.preventDefault(); search(targets); }}>
       <div className="collector-controls">
-        <input className="input" type="search" aria-label="跨平台搜索关键词" placeholder="输入关键词，在所选平台搜索视频和文案"
-          maxLength={120} value={query} onChange={event => setQuery(event.target.value)} />
+        <input className="input" type="search" aria-label="跨平台搜索关键词" placeholder="输入关键词，使用各平台网页的搜索框搜索"
+          disabled={Boolean(busy)} maxLength={120} value={query} onChange={event => setQuery(event.target.value)} />
         <button className="button button-primary" disabled={Boolean(busy) || !targets.length || !query.trim()} type="submit">
-          搜索 {targets.length} 个平台
+          {busy === 'search' ? '正在站内搜索…' : `搜索 ${targets.length} 个平台`}
         </button>
         <button className="button button-secondary" type="button" disabled={Boolean(busy)} onClick={managePlatforms}>添加 / 管理平台</button>
       </div>
       <div className="publisher-targets" aria-label="搜索平台">
         <span>搜索范围</span>
         {platforms.map(item => <label key={item.id} className={targets.includes(item.id) ? 'is-checked' : ''}>
-          <input type="checkbox" disabled={Boolean(busy) || !item.searchUrlTemplate} checked={targets.includes(item.id)}
+          <input type="checkbox" disabled={Boolean(busy)} checked={targets.includes(item.id)}
             onChange={() => setExcluded(current => current.includes(item.id)
               ? current.filter(value => value !== item.id) : [...current, item.id])} />
-          {item.label}{!item.searchUrlTemplate && ' · 网页内搜索'}
+          {item.label}
         </label>)}
       </div>
     </form>
@@ -131,20 +118,30 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
     <div className="collector-controls" role="group" aria-label="查看采集内容">
       {([['web', '平台网页'], ['anchors', `待确认 ${anchors.length}`], ['history', `采集记录 ${history.length}`]] as const)
         .map(([key, label]) => <button key={key} type="button" className="button button-quiet button-small"
-          aria-pressed={pane === key} onClick={() => switchPane(key)}>{label}</button>)}
+          aria-pressed={pane === key} disabled={Boolean(busy)} onClick={() => switchPane(key)}>{label}</button>)}
       <span className="flow-spacer" />
-      {progress && <span className="collector-progress" role="status">正在采集 {progress.index}/{progress.total} · {progress.title}</span>}
-      {pane === 'web' && searched.length > 1 && <button type="button" className="button button-secondary button-small"
-        disabled={Boolean(busy)} onClick={() => anchor(searched)}>锚定本次搜索的 {searched.length} 个平台</button>}
+      {progress && <span className="collector-progress" role="status">
+        正在采集 {progress.index}/{progress.total}
+        {progress.segments && (progress.segments.completed === progress.segments.total
+          ? ' · 正在合并视频' : ` · 分片 ${progress.segments.completed}/${progress.segments.total}`)} · {progress.title}
+      </span>}
+      {pane === 'web' && <span role="status">{busy === 'search' ? '正在各平台的搜索框中输入关键词' :
+        picking ? '点击视频卡片上的「＋ 锚定」来选择，重复点击可取消。' : '打开搜索结果后，点击「选择视频」逐条锚定。'}</span>}
     </div>
 
     <div hidden={pane !== 'web'}>
       <div className="collector-platforms" role="group" aria-label="切换采集网页">
-        {platforms.map(item => <button key={item.id} type="button" aria-pressed={platform === item.id}
-          className={`publisher-platform-tab ${platform === item.id ? 'is-active' : ''}`}
-          disabled={Boolean(busy)} onClick={() => selectPlatform(item.id)}>
-          <span>{item.label}</span>{searched.includes(item.id) && <small>本次搜索</small>}
-        </button>)}
+        {platforms.map(item => {
+          const result = searched.find(entry => entry.platform === item.id);
+          const count = anchors.filter(entry => entry.platform === item.id).length;
+          return <button key={item.id} type="button" aria-pressed={platform === item.id}
+            className={`publisher-platform-tab ${platform === item.id ? 'is-active' : ''}`}
+            disabled={Boolean(busy)} onClick={() => selectPlatform(item.id)}>
+            <span>{item.label}</span>
+            {result?.error ? <small className="collector-attention">需检查</small> : result && !count && <small>已提交搜索</small>}
+            {!!count && <small>已选 {count}</small>}
+          </button>;
+        })}
       </div>
       <div className="publisher-browser-slot">
         <div className={`publisher-browser${showExpanded ? ' is-expanded' : ''}`}>
@@ -156,16 +153,23 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
             <button type="button" className="button button-quiet button-small" disabled={Boolean(busy) || !viewState?.canGoBack} onClick={() => go('back')}>后退</button>
             <button type="button" className="button button-quiet button-small" disabled={Boolean(busy)} onClick={() => go('reload')}>刷新</button>
             <button type="button" className="button button-quiet button-small" disabled={Boolean(busy)} onClick={() => go('home')}>首页</button>
-            {active?.searchUrlTemplate && <button type="button" className="button button-quiet button-small"
-              disabled={Boolean(busy) || !query.trim()} onClick={() => search([platform])}>只搜当前平台</button>}
+            <button type="button" className="button button-quiet button-small"
+              disabled={Boolean(busy) || !query.trim()} onClick={() => search([platform])}>只搜当前平台</button>
             <span className="collector-page-title" title={viewState?.url}>{viewState?.loading ? '正在载入…' : viewState?.title || active?.label}</span>
             <button type="button" className="button button-secondary button-small" aria-expanded={showExpanded}
               ref={expandButtonRef} onClick={() => setExpanded(!showExpanded)}>
               <Icon name={showExpanded ? 'x' : 'window'} size={14} />{showExpanded ? '收起网页' : '展开网页'}
             </button>
-            <button type="button" className="button button-primary button-small" disabled={Boolean(busy) || !active || viewState?.loading}
-              onClick={() => anchor([platform])}>锚定当前页</button>
+            <button type="button" className="button button-secondary button-small" disabled={Boolean(busy) || !active}
+              aria-pressed={picking} onClick={() => void run('picker', () => enablePicker(!picking))}>{picking ? '退出选片' : '选择视频'}</button>
+            <button type="button" className="button button-primary button-small" disabled={Boolean(busy) || !anchors.length}
+              onClick={() => switchPane('anchors')} aria-live="polite">核对已选 {anchors.length}</button>
           </div>
+          {searchError && <div className="site-error collector-warning" role="alert">
+            <span>{active?.label} · {searchError}</span>
+            <button type="button" className="button button-quiet button-small"
+              onClick={() => setSearched(current => current.filter(item => item.platform !== platform))}>知道了</button>
+          </div>}
           {viewState?.error && <p role="alert" className="site-error">{viewState.error}</p>}
           <div className="site-stage publisher-stage" ref={stageRef}>
             <p className="site-stage-hint">正在打开{active?.label}…</p>
@@ -174,46 +178,49 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
       </div>
     </div>
 
-    {pane !== 'web' && warnings.length > 0 && <div className="site-error" role="alert">{warnings.join('　')}</div>}
     {pane === 'anchors' && <>
       <div className="collector-controls">
-        <button type="button" className="button button-secondary button-small" disabled={Boolean(busy) || !anchors.length}
-          onClick={() => setChecked(checked.length ? [] : anchors.slice(0, 60).map(item => item.id))}>
-          {checked.length ? '清空选择' : anchors.length > 60 ? '选择前 60 条' : '全选'}
-        </button>
-        <span>仅采集勾选的作品，每次最多 60 条。请确认有权保存所选内容。</span>
+        <button type="button" className="button button-secondary button-small" disabled={Boolean(busy)}
+          onClick={() => switchPane('web')}>继续选片</button>
+        <span>确认后从作品页抓取视频和文案，每次最多 60 条。请只选择有权保存的作品。</span>
         <span className="flow-spacer" />
-        <button type="button" className="button button-primary" disabled={Boolean(busy) || !checked.length}
-          onClick={collect}>{busy === 'collect' ? '采集中…' : `确认采集 ${checked.length} 条`}</button>
+        <button type="button" className="button button-primary" disabled={Boolean(busy) || !anchors.length}
+          onClick={collect}>{busy === 'collect' ? '正在抓取并保存…' : `确认下载视频和文案（${anchors.length}）`}</button>
       </div>
-      {!anchors.length && <p className="site-privacy">在平台网页中打开搜索结果或视频详情，等内容显示后点击「锚定当前页」。</p>}
+      {!anchors.length && <p className="site-privacy">还没有选择视频。回到平台网页，在搜索结果的视频卡片上点击「＋ 锚定」。</p>}
       <ul className="collector-list">
-        {anchors.map(item => <li key={item.id} className={checked.includes(item.id) ? 'is-selected' : ''}>
-          <label>
-            <input type="checkbox" checked={checked.includes(item.id)} onChange={() => toggle(item.id)}
-              disabled={Boolean(busy) || (checked.length >= 60 && !checked.includes(item.id))} />
-            <span><small>{[item.platformLabel, item.author, item.metrics].filter(Boolean).join(' · ')}</small>
-              <strong>{item.title}</strong>{item.description && <span>{item.description}</span>}
-            </span>
-          </label>
+        {anchors.map(item => <li key={item.id}>
+          <div className="collector-copy">
+            <small>{[item.platformLabel, item.author, item.metrics].filter(Boolean).join(' · ')}</small>
+            <strong>{item.title}</strong>{item.description && <span>{item.description}</span>}
+          </div>
           <button type="button" className="button button-quiet button-small" disabled={Boolean(busy)} title={item.url}
             onClick={() => source(item)}>查看原作</button>
+          <button type="button" className="button button-secondary button-small" disabled={Boolean(busy)}
+            aria-label={`移除 ${item.title}`} onClick={() => remove([item])}>移除</button>
         </li>)}
       </ul>
     </>}
 
     {pane === 'history' && <>
+      {warnings.length > 0 && <div role="alert" className="site-error collector-warning">
+        <span>有 {warnings.length} 条未完整保存，可在「待确认」中重试。{warnings[0]}</span>
+        <button type="button" className="button button-quiet button-small" onClick={() => setWarnings([])}>关闭</button>
+      </div>}
       {!history.length && <p className="site-privacy">确认采集后，视频文件、可读取的文案和来源链接会保存在本机。</p>}
       <ul className="collector-list">
         {history.map(item => <li key={item.id}>
           <div className="collector-copy">
-            <small>{[item.platformLabel, item.author, item.metrics, shortTime(item.collectedAt), statusLabels[item.status]].filter(Boolean).join(' · ')}</small>
+            <small>{[item.platformLabel, item.author, item.metrics, shortTime(item.collectedAt),
+              item.copyPath && item.videoPath ? '视频和文案已保存' : item.copyPath ? '仅保存文案' : statusLabels[item.status]].filter(Boolean).join(' · ')}</small>
             <strong>{item.title}</strong>
             {item.copyText && <p>{item.copyText}</p>}
             {item.error && <p className="site-error">{item.error}</p>}
             <div className="publisher-pack-actions">
               {item.videoPath && <button type="button" className="button button-secondary button-small" title={item.videoPath}
                 onClick={() => void window.sydney.revealCollectedVideo(item.id).catch(reportError)}>定位视频文件</button>}
+              {item.copyPath && <button type="button" className="button button-secondary button-small" title={item.copyPath}
+                onClick={() => void window.sydney.revealCollectedCopy(item.id).catch(reportError)}>定位文案 TXT</button>}
               {item.copyText && <button type="button" className="button button-secondary button-small" onClick={() => copy(item.copyText)}>复制文案</button>}
               <button type="button" className="button button-quiet button-small" onClick={() => copy(item.url)}>复制来源</button>
               <button type="button" className="button button-quiet button-small" disabled={Boolean(busy)}

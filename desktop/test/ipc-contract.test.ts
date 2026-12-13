@@ -89,8 +89,8 @@ test('video collection keeps website navigation, anchoring and confirmed downloa
     'video-platform:list': 0, 'video-platform:save': 1, 'video-platform:remove': 1,
     'video-collect:view:state': 1, 'video-collect:view:open': 1, 'video-collect:view:close': 0,
     'video-collect:view:bounds': 1, 'video-collect:view:go': 2, 'video-collect:view:source': 2,
-    'video-collect:search': 2, 'video-collect:anchor': 1, 'video-collect:run': 1,
-    'video-collect:list': 0, 'video-collect:reveal': 1
+    'video-collect:search': 2, 'video-collect:picker': 1, 'video-collect:remove': 1, 'video-collect:run': 1,
+    'video-collect:list': 0, 'video-collect:reveal': 1, 'video-collect:reveal-copy': 1
   })) {
     assert.equal(handlers.get(channel), arity, channel);
     assert.equal(invokes.get(channel), arity, channel);
