@@ -11,6 +11,7 @@ export type CollectionPage = {
   author?: string;
   metrics?: string;
   media?: string[];
+  playerPending?: boolean;
 };
 
 function readDetail(check: typeof pageBarrier, identify: typeof workKey, platform: string): CollectionPage {
@@ -34,15 +35,26 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
   const active = all('[data-e2e="feed-active-video"], [role="dialog"], .note-container').find(element =>
     inFrame(element) && element.querySelector('video'));
   if (platform === 'douyin' && /^\/search(?:\/|$)/.test(location.pathname) && !active) return { media: [] };
-  if (platform === 'douyin' && active) {
-    const id = active.getAttribute('data-aweme-id') || active.getAttribute('data-video-id');
-    if (id && /^\d+$/.test(id) && identify(platform, `https://www.douyin.com/video/${id}`) !== identify(platform, location.href)) {
-      return { media: [], mediaError: '播放器与所选作品不一致，请重新打开原作' };
+  const videos = all<HTMLVideoElement>('video').filter(inFrame).filter(element => !active || active.contains(element))
+    .filter(element => {
+      if (platform !== 'douyin') return true;
+      const rect = element.getBoundingClientRect();
+      return rect.width >= 64 && rect.height >= 64 && !element.closest('header, [data-e2e="header-ui"]');
+    })
+    .sort((left, right) => right.clientWidth * right.clientHeight - left.clientWidth * left.clientHeight);
+  const video = platform === 'douyin'
+    ? videos.find(element => element.closest('[data-e2e="player-container"], xg-video-container')) || videos[0]
+    : videos[0];
+  if (platform === 'douyin') {
+    const player = video?.closest('[data-e2e="player-container"], [data-aweme-id], [data-video-id]');
+    for (const container of [active, player]) {
+      const id = container?.getAttribute('data-aweme-id') || container?.getAttribute('data-video-id') ||
+        container?.className?.match(/(?:^|\s)video_(\d+)(?:\s|$)/)?.[1];
+      if (id && /^\d+$/.test(id) && identify(platform, `https://www.douyin.com/video/${id}`) !== identify(platform, location.href)) {
+        return { media: [], mediaError: '播放器与所选作品不一致，请重新打开原作' };
+      }
     }
   }
-  const videos = all<HTMLVideoElement>('video').filter(inFrame).filter(element => !active || active.contains(element))
-    .sort((left, right) => right.clientWidth * right.clientHeight - left.clientWidth * left.clientHeight);
-  const video = videos[0];
   const scope = active || video?.closest('article');
   const text = (selector: string) => {
     const matches = all(selector);
@@ -101,13 +113,14 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
     (typeof description?.name === 'string' ? description.name : '') || (metadataAllowed ? meta('og:title') : '');
   const copy = text('#detail-desc, #v_desc .desc-info-text, [data-e2e="video-desc"], .video-desc, .video-description, .note-content .desc, [class*="video-caption"], article .description, main .description, #description-inline-expander, .feed-desc') ||
     (typeof description?.description === 'string' ? description.description : '') ||
-    (metadataAllowed && sources.size ? meta('og:description') : '') || text('article p, main .desc');
+    (metadataAllowed && sources.size ? meta('og:description') : '') || (platform === 'douyin' ? '' : text('article p, main .desc'));
   return {
-    title: title.slice(0, 180),
+    title: title.slice(0, platform === 'douyin' ? 12000 : 180),
     copyText: copy.slice(0, 12000),
     author: text('.author, .up-name, .username, .user-name, [data-e2e="video-author-name"], [class*="author-name"]').slice(0, 80),
     metrics: text('.like-wrapper, [class*="stat"], [class*="play-count"], [data-e2e="video-like-count"], [class*="like-count"]').slice(0, 120),
     mediaError,
+    playerPending: platform === 'douyin' && (!video || (video.readyState === 0 && video.preload !== 'none')),
     media: [...sources]
   };
 }
@@ -116,8 +129,8 @@ export function videoDetailScripts(platform: string) {
   const script = `(${readDetail.toString()})(${pageBarrier.toString()}, ${workKey.toString()}, ${JSON.stringify(platform)})`;
   const ready = `(() => {
     const data = ${script};
-    if (data.barrier) return true;
-    if (!data.media.length && !data.mediaError) return false;
+    if (data.barrier || data.mediaError) return true;
+    if (data.playerPending || !data.media.length) return false;
     return performance.now() > 4000 || Boolean(data.copyText && data.media.some(url => url.startsWith('https:')));
   })()`;
   return { script, ready };
@@ -125,6 +138,11 @@ export function videoDetailScripts(platform: string) {
 
 export function cleanText(value: unknown, max: number): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+export function douyinTitleText(value: unknown): string {
+  const title = cleanText(value, 12000);
+  return /^(?:抖音(?:短视频|精选)?(?:官网)?|(?:抖音视频|作品)\s*\d*|发现更多精彩视频\s*-\s*抖音搜索)$/.test(title) ? '' : title;
 }
 
 export function matchesSelectedWork(config: VideoPlatformConfigView, source: string, destination: string): boolean {

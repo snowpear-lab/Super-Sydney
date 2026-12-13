@@ -18,7 +18,7 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
   const [searched, setSearched] = useState<VideoSearchResult[]>([]);
   const [picking, setPicking] = useState(false);
   const [anchors, setAnchors] = useState<VideoCollectionAnchor[]>([]);
-  const [warnings, setWarnings] = useState<string[]>([]);
+  const [warnings, setWarnings] = useState<VideoCollectionItem[]>([]);
   const [history, setHistory] = useState<VideoCollectionItem[]>([]);
   const [busy, setBusy] = useState('');
   const [progress, setProgress] = useState<VideoCollectionProgress | null>(null);
@@ -73,14 +73,21 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
   });
   const remove = (items: VideoCollectionAnchor[]) => void run('remove', () =>
     window.sydney.removeVideoAnchors(items.map(item => item.id)));
-  const collect = () => void run('collect', async () => {
-    const items = await window.sydney.collectVideoSelection(anchors.map(item => item.id));
+  const collect = (retryId?: string) => void run(retryId || 'collect', async () => {
+    const items = retryId ? await window.sydney.retryVideoCollection(retryId)
+      : await window.sydney.collectVideoSelection(anchors.map(item => item.id));
     setHistory(await window.sydney.listVideoCollection());
     const saved = items.filter(item => item.videoPath).length;
     const texts = items.filter(item => item.copyPath).length;
-    setWarnings(items.filter(item => item.error).map(item => `${item.platformLabel} · ${item.title} · ${item.error}`));
+    setWarnings(items.filter(item => item.error));
     switchPane('history');
-    notify(`已保存 ${saved} 个视频文件和 ${texts} 份文案`);
+    notify(`已保存 ${saved} 个视频文件和 ${texts} 份 TXT`);
+  });
+  const saveCopy = (id: string) => void run('copy', async () => {
+    const item = await window.sydney.saveCollectedCopy(id);
+    setHistory(current => current.map(record => record.id === id ? item : record));
+    setWarnings(current => current.filter(record => record.id !== id));
+    notify(item.copySource === 'title' ? '已将作品标题保存为 TXT' : '已保存文案 TXT');
   });
   const source = (item: VideoCollectionAnchor) => void run('source', async () => {
     if (!platforms.some(entry => entry.id === item.platform)) throw new Error('该平台已移除，可复制来源地址');
@@ -167,7 +174,7 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
             <button type="button" className="button button-secondary button-small" disabled={Boolean(busy) || !anchors.length}
               onClick={() => switchPane('anchors')} aria-live="polite">核对已选 {anchors.length}</button>
             <button type="button" className="button button-primary button-small" disabled={Boolean(busy) || !anchors.length}
-              title="将已选作品的视频和可读取的文案保存到本机下载目录" onClick={collect} aria-live="polite">
+              title="将已选作品的视频和可读取的文案保存到本机下载目录" onClick={() => collect()} aria-live="polite">
               {busy === 'collect' ? `正在下载 ${progress?.index ?? 1}/${progress?.total ?? anchors.length}` : '下载视频和文案'}
             </button>
           </div>
@@ -191,14 +198,14 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
         <span>确认后从作品页抓取视频和文案，每次最多 60 条。请只选择有权保存的作品。</span>
         <span className="flow-spacer" />
         <button type="button" className="button button-primary" disabled={Boolean(busy) || !anchors.length}
-          onClick={collect}>{busy === 'collect' ? '正在抓取并保存…' : `确认下载视频和文案（${anchors.length}）`}</button>
+          onClick={() => collect()}>{busy === 'collect' ? '正在抓取并保存…' : `确认下载视频和文案（${anchors.length}）`}</button>
       </div>
       {!anchors.length && <p className="site-privacy">还没有选择视频。回到平台网页，在搜索结果的视频卡片上点击「＋ 锚定」。</p>}
       <ul className="collector-list">
         {anchors.map(item => <li key={item.id}>
           <div className="collector-copy">
             <small>{[item.platformLabel, item.author, item.metrics].filter(Boolean).join(' · ')}</small>
-            <strong>{item.title}</strong>{item.description && <span>{item.description}</span>}
+            <strong>{item.title}</strong>{item.description && item.description !== item.title && <span>{item.description}</span>}
           </div>
           <button type="button" className="button button-quiet button-small" disabled={Boolean(busy)} title={item.url}
             onClick={() => source(item)}>查看原作</button>
@@ -210,7 +217,7 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
 
     {pane === 'history' && <>
       {warnings.length > 0 && <div role="alert" className="site-error collector-warning">
-        <span>有 {warnings.length} 条未完整保存，可在「待确认」中重试。{warnings[0]}</span>
+        <span>有 {warnings.length} 条未完整保存。{warnings[0].error}</span>
         <button type="button" className="button button-quiet button-small" onClick={() => setWarnings([])}>关闭</button>
       </div>}
       {!history.length && <p className="site-privacy">确认采集后，视频文件、可读取的文案和来源链接会保存在本机。</p>}
@@ -218,16 +225,23 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
         {history.map(item => <li key={item.id}>
           <div className="collector-copy">
             <small>{[item.platformLabel, item.author, item.metrics, shortTime(item.collectedAt),
-              item.copyPath && item.videoPath ? '视频和文案已保存' : item.copyPath ? '仅保存文案' : statusLabels[item.status]].filter(Boolean).join(' · ')}</small>
+              statusLabels[item.status],
+              item.copyPath && (item.copySource === 'title' ? '已用作品标题保存 TXT' : '文案已保存')].filter(Boolean).join(' · ')}</small>
             <strong>{item.title}</strong>
-            {item.copyText && <p>{item.copyText}</p>}
+            {item.copyText && item.copyText !== item.title && <p>{item.copyText}</p>}
             {item.error && <p className="site-error">{item.error}</p>}
             <div className="publisher-pack-actions">
+              {item.status !== 'collected' && <button type="button" className="button button-secondary button-small" disabled={Boolean(busy)}
+                onClick={() => collect(item.id)}>{busy === item.id ? '正在重试…' : '重试此条'}</button>}
+              {!item.copyPath && (item.copyText || item.description || item.platform === 'douyin') &&
+                <button type="button" className="button button-secondary button-small" disabled={Boolean(busy)}
+                  onClick={() => saveCopy(item.id)}>{item.copyText || item.description ? '保存文案 TXT' : '保存标题 TXT'}</button>}
               {item.videoPath && <button type="button" className="button button-secondary button-small" title={item.videoPath}
                 onClick={() => void window.sydney.revealCollectedVideo(item.id).catch(reportError)}>定位视频文件</button>}
               {item.copyPath && <button type="button" className="button button-secondary button-small" title={item.copyPath}
                 onClick={() => void window.sydney.revealCollectedCopy(item.id).catch(reportError)}>定位文案 TXT</button>}
-              {item.copyText && <button type="button" className="button button-secondary button-small" onClick={() => copy(item.copyText)}>复制文案</button>}
+              {item.copyText && <button type="button" className="button button-secondary button-small" onClick={() => copy(item.copyText)}>
+                {item.copySource === 'title' ? '复制标题' : '复制文案'}</button>}
               <button type="button" className="button button-quiet button-small" onClick={() => copy(item.url)}>复制来源</button>
               <button type="button" className="button button-quiet button-small" disabled={Boolean(busy)}
                 title={item.url} onClick={() => source(item)}>查看原作</button>

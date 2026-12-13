@@ -24,7 +24,8 @@ export async function fetchPlayback(fetchMedia: MediaFetch, url: string, signal:
   if (!response.ok || !response.body || (response.status === 206 && !fullRange)) {
     await response.body?.cancel();
     if ([401, 403, 429].includes(response.status)) {
-      throw new RestrictedPlayback(`播放源限制访问，已停止抓取（HTTP ${response.status}）`);
+      const action = response.status === 429 ? '请稍后重试' : '请打开原作确认可播放，再点「重试此条」获取新地址';
+      throw new RestrictedPlayback(`播放源限制访问（HTTP ${response.status}），${action}`);
     }
     throw new Error(`无法获取完整媒体（HTTP ${response.status}）`);
   }

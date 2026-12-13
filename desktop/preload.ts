@@ -131,7 +131,9 @@ const api: SydneyApi = {
     return () => ipcRenderer.removeListener('video-collect:anchors-changed', listener);
   },
   collectVideoSelection: ids => ipcRenderer.invoke('video-collect:run', ids),
+  retryVideoCollection: id => ipcRenderer.invoke('video-collect:retry', id),
   listVideoCollection: () => ipcRenderer.invoke('video-collect:list'),
+  saveCollectedCopy: id => ipcRenderer.invoke('video-collect:save-copy', id),
   revealCollectedVideo: id => ipcRenderer.invoke('video-collect:reveal', id),
   revealCollectedCopy: id => ipcRenderer.invoke('video-collect:reveal-copy', id),
   onVideoCollectionViewChanged: callback => {

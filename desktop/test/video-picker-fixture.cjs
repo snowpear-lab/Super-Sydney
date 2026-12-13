@@ -210,6 +210,11 @@ async function verifyDownload(directory) {
   const sample = path.join(directory, 'sample.mp4');
   const source = 'https://www.douyin.com/video/7461234567890123480';
   const media = 'https://media.douyinvod.com/sample.mp4';
+  const restricted = 'https://media.douyinvod.com/restricted.mp4';
+  const refreshed = 'https://media.douyinvod.com/refreshed.mp4';
+  const retryPage = 'https://www.douyin.com/video/7461234567890123482';
+  const requested = [];
+  const detached = [];
   const search = 'https://www.douyin.com/search/edit';
   app.setPath('downloads', directory);
   const window = new BrowserWindow({
@@ -231,30 +236,45 @@ async function verifyDownload(directory) {
   const inspected = [];
   const platform = session.fromPartition(registry.get('douyin').partition);
   platform.protocol.handle('https', request => {
-    if (request.url !== source && request.url !== search) return new Response(null, { status: 404 });
+    if ([media, restricted, refreshed].includes(request.url)) {
+      requested.push(request.url);
+      const headers = { 'access-control-allow-origin': 'https://www.douyin.com', 'content-type': 'video/mp4' };
+      if (request.url === restricted || request.referrer !== 'https://www.douyin.com/') {
+        return new Response(null, { status: 403, headers });
+      }
+      return fs.existsSync(sample) ? new Response(fs.readFileSync(sample), { headers }) : new Response(null, { status: 404, headers });
+    }
+    if (![source, search, retryPage].includes(request.url)) return new Response(null, { status: 404 });
     inspected.push(request.url);
     const page = request.url === search ? `
       <style>body{display:flex}</style>
       <article style="width:240px;height:300px" onclick="window.open('${source}', '_blank')">
         <img style="width:240px;height:165px;display:block"><div>01:23</div><div>从卡片直接下载</div><div>@ 作者</div>
       </article>
-      <article style="width:240px;height:300px" onclick="openModal()">
+      <article style="width:240px;height:300px" onclick="openModal('7461234567890123481', '${media}')">
         <img style="width:240px;height:165px;display:block"><div>02:31</div><div>从弹窗直接下载</div><div>@ 作者</div>
       </article>
+      <article style="width:240px;height:300px" onclick="openModal('7461234567890123482', '${restricted}')">
+        <img style="width:240px;height:165px;display:block"><div>02:15</div><div>只有卡片标题 #视频</div><div>@ 作者</div>
+      </article>
       <script>
-        function openModal() {
-          history.pushState({}, '', '?modal_id=7461234567890123481');
-          document.body.insertAdjacentHTML('beforeend', '<div role="dialog" data-aweme-id="7461234567890123481" style="position:fixed;inset:0">' +
-            '<video width="500" height="250" preload="none" src="${media}"></video><div data-e2e="video-desc">弹窗文案</div></div>');
+        function openModal(id, playback) {
+          history.pushState({}, '', '?modal_id=' + id);
+          document.body.insertAdjacentHTML('beforeend', '<div role="dialog" data-aweme-id="' + id + '" style="position:fixed;inset:0">' +
+            '<video width="500" height="250" preload="none" src="' + playback + '"></video>' +
+            (playback === '${media}' ? '<div data-e2e="video-desc">弹窗文案</div>' : '') + '</div>');
         }
       </script>` : `
-      <main><video width="500" height="320" preload="none" src="${media}"></video>
+      <header><video width="10" height="10" preload="none" src="${restricted}"></video></header>
+      <article><p>打开「抖音APP」扫一扫</p></article>
+      <main><video width="500" height="320" preload="none" src="${request.url === retryPage ? refreshed : media}"></video>
       <div data-e2e="video-desc">这是作品的完整文案</div></main>`;
     return new Response(`<!doctype html><meta charset="utf-8">${page}`, { headers: { 'content-type': 'text/html' } });
   });
-  session.defaultSession.protocol.handle('https', request => request.url === media && fs.existsSync(sample)
-    ? new Response(fs.readFileSync(sample), { headers: { 'content-type': 'video/mp4' } })
-    : new Response(null, { status: 404 }));
+  session.defaultSession.protocol.handle('https', request => {
+    detached.push(request.url);
+    return new Response(null, { status: 403 });
+  });
   const evaluate = code => window.webContents.executeJavaScript(code);
   const button = label => `Array.from(document.querySelectorAll('button')).find(button => button.textContent.trim() === '${label}')`;
   const activate = async label => {
@@ -271,8 +291,9 @@ async function verifyDownload(directory) {
     const contents = window.contentView.children[0].webContents;
     contents.debugger.attach();
     const clickAnchor = async (left = 30) => {
-      await until(() => view.state().visible && contents.executeJavaScript(
-        `document.elementFromPoint(${left}, 28)?.parentElement === document.documentElement`), '显示卡片锚定按钮');
+      await until(() => view.state().visible && !view.state().loading && contents.executeJavaScript(
+        `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() =>
+          resolve(document.elementFromPoint(${left}, 28)?.parentElement === document.documentElement))))`), '显示卡片锚定按钮');
       for (const type of ['mousePressed', 'mouseReleased']) {
         await contents.debugger.sendCommand('Input.dispatchMouseEvent', {
           type, x: left, y: 28, button: 'left', clickCount: 1, buttons: type === 'mousePressed' ? 1 : 0
@@ -307,6 +328,31 @@ async function verifyDownload(directory) {
       assert.equal(modalItem.status, 'collected', modalItem.error);
       assert.equal(fs.readFileSync(modalItem.copyPath, 'utf8'), '弹窗文案\n');
       assert.deepEqual(inspected, [search, source]);
+      await activate('平台网页');
+      await until(() => view.state().visible, '返回平台网页');
+      await contents.executeJavaScript(`document.querySelector('[role="dialog"]').remove(); history.replaceState({}, '', '/search/edit');`);
+      await clickAnchor(510);
+      await activate('下载视频和文案');
+      await until(() => evaluate(`!!${button('重试此条')}`), '显示受限视频的重试操作');
+      const [failed] = await evaluate('window.sydney.listVideoCollection()');
+      assert.deepEqual(inspected, [search, source]);
+      assert.deepEqual(requested, [media, media, restricted]);
+      assert.equal(failed.status, 'video-unavailable');
+      assert.match(failed.error, /HTTP 403/);
+      assert.equal(failed.copySource, 'title');
+      assert.equal(fs.readFileSync(failed.copyPath, 'utf8'), '只有卡片标题 #视频\n');
+      assert.ok(await evaluate(`document.body.innerText.includes('已用作品标题保存 TXT')`));
+      await activate('重试此条');
+      await until(() => evaluate(`!!${button('待确认 0')} && !${button('重试此条')}`), '刷新详情后直接下载并移除待确认锚点');
+      assert.deepEqual(inspected, [search, source, retryPage]);
+      assert.deepEqual(requested, [media, media, restricted, refreshed]);
+      assert.deepEqual(detached, []);
+      assert.equal((await evaluate('window.sydney.listVideoCollection()')).length, 3);
+      const [retried] = await evaluate('window.sydney.listVideoCollection()');
+      assert.equal(retried.id, failed.id);
+      assert.equal(retried.status, 'collected', retried.error);
+      assert.equal(retried.copyPath, failed.copyPath);
+      assert.deepEqual(fs.readFileSync(retried.videoPath), fs.readFileSync(sample));
     }
   } catch (error) {
     console.error(view.state(), inspected, await evaluate('document.title + document.body.innerText'));

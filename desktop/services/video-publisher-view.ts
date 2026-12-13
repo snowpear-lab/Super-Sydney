@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { session, WebContentsView, type BrowserWindow, type WebContents } from 'electron';
+import { net, session, WebContentsView, type BrowserWindow, type WebContents } from 'electron';
 import type { AppContext } from '../app-context';
 import type {
   OpsPlatformTask,
@@ -20,6 +20,8 @@ import { xhsPartitionName } from './xhs-view';
 import { isPlatformUrl, type VideoPublisherConfig, VideoPlatformRegistry } from './video-platforms';
 import { videoSearchScript, type SearchAttempt } from './video-search';
 import { matchesSelectedWork, type CollectionPage } from './video-collection-dom';
+import type { MediaFetch } from './video-collection-hls';
+import { pageMediaFetch } from './video-collection-page';
 import { bindDouyinPickerNavigation } from './video-picker-navigation';
 
 const PAGE_TIMEOUT_MS = 30_000;
@@ -570,18 +572,22 @@ export class VideoPublisherView {
   }
 
   async inspectCollection(platform: string, url: string, ready: string, script: string, timeout: number,
-    consume: (finalUrl: string, data: CollectionPage, readBlob: (url: string) => Promise<Response>) => Promise<void>): Promise<void> {
+    consume: (finalUrl: string, data: CollectionPage, fetchMedia: MediaFetch) => Promise<void>, fresh = false): Promise<void> {
+    const read = (finalUrl: string, data: CollectionPage, contents: WebContents) => {
+      const fetchFromPage = pageMediaFetch(contents, finalUrl);
+      return consume(finalUrl, data, (media, options) => platform === 'douyin' || media.startsWith('blob:')
+        ? fetchFromPage(media, options) : net.fetch(media, options));
+    };
     const live = platform === 'douyin' ? this.liveContents(platform) : null;
     const page = live?.getURL();
     if (live && page && matchesSelectedWork(this.config(platform), url, page)) {
       const data: CollectionPage | null = await live.executeJavaScriptInIsolatedWorld(1025, [{ code: script }]).catch(() => null);
       if (data && !live.isDestroyed() && live.getURL() === page &&
-          (data.barrier || data.mediaError || (data.copyText && data.media?.some(source => source.startsWith('https:'))))) {
-        return consume(page, data, media => readVideoBlob(live, page, media));
+          (data.barrier || data.mediaError || (!fresh && !data.playerPending && data.media?.some(source => source.startsWith('https:'))))) {
+        return read(page, data, live);
       }
     }
-    return this.inspectPage<CollectionPage, void>(platform, url, ready, script, timeout,
-      (finalUrl, data, contents) => consume(finalUrl, data, media => readVideoBlob(contents, finalUrl, media)));
+    return this.inspectPage<CollectionPage, void>(platform, url, ready, script, timeout, read);
   }
 
   private async inspectPage<T, Result>(
@@ -624,36 +630,6 @@ export class VideoPublisherView {
       if (!contents.isDestroyed()) contents.close();
     }
   }
-}
-
-async function readVideoBlob(contents: WebContents, page: string, media: string): Promise<Response> {
-  if (!media.startsWith(`blob:${new URL(page).origin}/`)) throw new Error('视频来源与当前页面不一致');
-  const run = (code: string) => {
-    if (contents.isDestroyed() || contents.getURL() !== page) throw new Error('视频页面已切换，请重试');
-    return contents.executeJavaScriptInIsolatedWorld(1025, [{ code }]);
-  };
-  const info = await run(`(async () => {
-    const source = ${JSON.stringify(media)};
-    const response = await fetch(source, { signal: AbortSignal.timeout(120000) });
-    if (!response.ok || !response.body) return null;
-    globalThis.videoReader = response.body.getReader();
-    return { type: response.headers.get('content-type'), size: response.headers.get('content-length') };
-  })()`).catch(() => null);
-  if (!info) throw new Error('播放器使用动态媒体流，未找到可直接读取的完整视频');
-  const headers = new Headers();
-  if (info.type) headers.set('content-type', info.type);
-  if (info.size) headers.set('content-length', info.size);
-  const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      const chunk = await run('globalThis.videoReader.read()');
-      if (chunk.done) controller.close();
-      else controller.enqueue(new Uint8Array(chunk.value));
-    },
-    async cancel() {
-      if (!contents.isDestroyed() && contents.getURL() === page) await run('globalThis.videoReader.cancel()').catch(() => undefined);
-    }
-  });
-  return new Response(stream, { headers });
 }
 
 function createPublisherView(config: VideoPublisherConfig, picker = false): WebContentsView {

@@ -373,6 +373,7 @@ export type VideoCollectionItem = VideoCollectionAnchor & {
   collectedAt: string;
   copyText: string;
   copyPath?: string;
+  copySource?: 'title';
   videoPath: string;
   status: 'collected' | 'video-unavailable' | 'copy-unavailable' | 'failed';
   error: string;
@@ -1572,7 +1573,9 @@ export interface SydneyApi {
   removeVideoAnchors(ids: string[]): Promise<void>;
   onVideoAnchorsChanged(callback: (anchors: VideoCollectionAnchor[]) => void): () => void;
   collectVideoSelection(ids: string[]): Promise<VideoCollectionItem[]>;
+  retryVideoCollection(id: string): Promise<VideoCollectionItem[]>;
   listVideoCollection(): Promise<VideoCollectionItem[]>;
+  saveCollectedCopy(id: string): Promise<VideoCollectionItem>;
   revealCollectedVideo(id: string): Promise<void>;
   revealCollectedCopy(id: string): Promise<void>;
   onVideoCollectionViewChanged(callback: (platform: string) => void): () => void;

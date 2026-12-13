@@ -10,13 +10,13 @@ import {
   fetchPlayback, isPlaybackUrl, MAX_VIDEO_BYTES, mediaChunks, RestrictedPlayback, saveHlsPlayback, type MediaFetch, type RemuxPlayback
 } from './video-collection-hls.ts';
 import {
-  cleanText, matchesSelectedWork, videoAnchor, videoDetailScripts, type CollectionPage
+  cleanText, douyinTitleText, matchesSelectedWork, videoAnchor, videoDetailScripts, type CollectionPage
 } from './video-collection-dom.ts';
 
 type CollectionBrowser = {
   search(platform: string, query: string): Promise<void>;
   inspectCollection(platform: string, url: string, ready: string, script: string, timeout: number,
-    consume: (finalUrl: string, data: CollectionPage, readBlob: (url: string) => Promise<Response>) => Promise<void>): Promise<void>;
+    consume: (finalUrl: string, data: CollectionPage, fetchMedia: MediaFetch) => Promise<void>, fresh?: boolean): Promise<void>;
 };
 
 const MEDIA_HOSTS = new Map([
@@ -142,21 +142,18 @@ export class VideoCollector {
   private readonly legacyDirectory: string;
   private readonly registry: VideoPlatformRegistry;
   private readonly browser: CollectionBrowser;
-  private readonly fetchMedia: MediaFetch;
   private readonly remux?: RemuxPlayback;
   private readonly anchors = new Map<string, VideoCollectionAnchor>();
   private readonly previousIds = new Map<string, string>();
   private active = false;
   private picking = false;
 
-  constructor(dataDir: string, registry: VideoPlatformRegistry, browser: CollectionBrowser, fetchMedia: MediaFetch,
-    downloads = dataDir, remux?: RemuxPlayback) {
+  constructor(dataDir: string, registry: VideoPlatformRegistry, browser: CollectionBrowser, downloads = dataDir, remux?: RemuxPlayback) {
     this.file = path.join(dataDir, 'video-collection.json');
     this.legacyDirectory = path.join(dataDir, 'video-collection');
     this.directory = path.join(downloads, 'Super-Sydney', '视频采集');
     this.registry = registry;
     this.browser = browser;
-    this.fetchMedia = fetchMedia;
     this.remux = remux;
   }
 
@@ -189,6 +186,38 @@ export class VideoCollector {
     const saved = this.savedPath(this.list().find(item => item.id === id), 'copy');
     if (!saved) throw new Error('未找到已采集的文案文件');
     return saved;
+  }
+
+  private fileBase(item: VideoCollectionItem): string {
+    const saved = this.savedPath(item, 'video') || this.savedPath(item, 'copy');
+    if (saved) return saved.slice(0, -path.extname(saved).length);
+    const name = `${item.platformLabel}-${item.title}`.replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    return path.join(this.directory, `${name}-${item.id.slice(0, 12)}`);
+  }
+
+  private writeCopy(item: VideoCollectionItem, base: string, title = item.title): void {
+    if (!item.copyText) item.copyText = cleanText(item.description, 400);
+    if (!item.copyText && item.platform === 'douyin') {
+      item.copyText = douyinTitleText(title);
+      if (item.copyText) item.copySource = 'title';
+    }
+    if (!item.copyText) throw new Error('未读到作品文案');
+    const target = `${base}.txt`;
+    writeFileAtomic(target, `${item.copyText}\n`);
+    item.copyPath = target;
+  }
+
+  saveCopy(id: string): VideoCollectionItem {
+    this.requireIdle();
+    const records = this.list();
+    const item = records.find(record => record.id === id);
+    if (!item) throw new Error('未找到采集记录');
+    if (this.savedPath(item, 'copy')) return item;
+    this.writeCopy(item, this.fileBase(item));
+    item.error = item.error.replace(/^(?:未读到作品文案|文案写入失败，[^。]*)。?/, '');
+    if (this.savedPath(item, 'video')) item.status = 'collected';
+    writeFileAtomic(this.file, JSON.stringify(records, null, 2));
+    return item;
   }
 
   requireIdle(): void {
@@ -273,6 +302,19 @@ export class VideoCollector {
       if (!item) throw new Error('锚点已失效，请重新锚定并确认选择');
       return item;
     });
+    return this.collectWorks(selected, report);
+  }
+
+  async retry(id: string, report: (progress: VideoCollectionProgress) => void): Promise<VideoCollectionItem[]> {
+    this.requireIdle();
+    const item = this.list().find(record => record.id === id);
+    if (!item) throw new Error('未找到采集记录');
+    const anchor = videoAnchor(this.registry.get(item.platform), item);
+    if (!anchor) throw new Error('作品地址已失效，请重新锚定');
+    return this.collectWorks([{ ...anchor, id }], report);
+  }
+
+  private async collectWorks(selected: VideoCollectionAnchor[], report: (progress: VideoCollectionProgress) => void) {
     this.active = true;
     try {
       let records = this.list();
@@ -306,38 +348,31 @@ export class VideoCollector {
       if (blocked.has(config.id)) throw new Error(blocked.get(config.id));
       const { ready, script } = videoDetailScripts(config.id);
       await this.browser.inspectCollection(config.id, anchor.url, ready, script, 8500,
-        async (finalUrl, data, readBlob) => {
+        async (finalUrl, data, fetchMedia) => {
           if (data?.barrier) {
             const reason = cleanText(data.barrier, 120);
             blocked.set(config.id, reason);
             throw new Error(reason);
           }
           if (!matchesSelectedWork(config, anchor.url, finalUrl)) throw new Error('详情页与所选作品不一致，请打开原作后重新锚定');
-          item.title = cleanText(data.title, 180) || anchor.title;
+          const title = config.id === 'douyin' ? douyinTitleText(data.title) : cleanText(data.title, 180);
+          item.title = title.slice(0, 180) || anchor.title;
           item.author = cleanText(data.author, 80) || anchor.author;
           item.metrics = cleanText(data.metrics, 120) || anchor.metrics;
-          item.copyText = cleanText(data.copyText, 12000) || previous?.copyText || anchor.description;
+          item.copyText = cleanText(data.copyText, 12000) || (previous?.copySource !== 'title' && previous?.copyText) || '';
           item.videoPath = this.savedPath(previous, 'video');
           item.copyPath = this.savedPath(previous, 'copy');
-          const saved = item.videoPath || item.copyPath;
-          const name = `${config.label}-${item.title}`.replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
-          const base = saved ? saved.slice(0, -path.extname(saved).length) : path.join(this.directory, `${name}-${anchor.id.slice(0, 12)}`);
+          const base = this.fileBase(item);
           const errors: string[] = [];
-          if (item.copyText) {
-            try {
-              writeFileAtomic(`${base}.txt`, `${item.copyText}\n`);
-              item.copyPath = `${base}.txt`;
-            } catch (error) {
-              errors.push(`文案写入失败，${errorText(error)}`);
-            }
-          } else errors.push('未读到作品文案');
+          try { this.writeCopy(item, base, title || previous?.copyText || anchor.title); } catch (error) {
+            errors.push(item.copyText ? `文案写入失败，${errorText(error)}` : errorText(error));
+          }
           if (!item.videoPath) {
             let reason = cleanText(data.mediaError, 120) || '未找到可读取的播放源，可以打开原作核对后重试';
             const hosts = [...config.hosts, ...(MEDIA_HOSTS.get(config.id) ?? [])];
             for (const url of data.mediaError ? [] : mediaUrls(hosts, data.media, finalUrl)) {
               try {
-                item.videoPath = await saveCollectionVideo(url, base, url.startsWith('blob:') ? readBlob : this.fetchMedia,
-                  { hosts, remux: this.remux, progress });
+                item.videoPath = await saveCollectionVideo(url, base, fetchMedia, { hosts, remux: this.remux, progress });
                 break;
               } catch (error) {
                 reason = errorText(error);
@@ -348,7 +383,7 @@ export class VideoCollector {
           }
           item.status = !item.videoPath ? 'video-unavailable' : errors.length ? 'copy-unavailable' : 'collected';
           item.error = errors.join('。');
-        });
+        }, previous?.status === 'video-unavailable');
     } catch (error) {
       item.error = errorText(error);
     }

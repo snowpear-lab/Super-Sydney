@@ -1,6 +1,6 @@
-import { app, ipcMain, net, shell } from 'electron';
+import { app, ipcMain, shell } from 'electron';
 import type { AppContext } from '../app-context';
-import type { SiteViewBounds, VideoPlatformConfigInput } from '../shared';
+import type { SiteViewBounds, VideoCollectionItem, VideoCollectionProgress, VideoPlatformConfigInput } from '../shared';
 import { VideoCollector } from '../services/video-collector';
 import { remuxCollectedVideo } from '../services/video-render';
 import type { VideoPlatformRegistry } from '../services/video-platforms';
@@ -9,8 +9,7 @@ import type { VideoPublisherView } from '../services/video-publisher-view';
 export function registerVideoCollectorIpc(
   ctx: AppContext, registry: VideoPlatformRegistry, publisher: VideoPublisherView, view: VideoPublisherView
 ): void {
-  const collector = new VideoCollector(ctx.dataDir, registry, view, (url, options) => net.fetch(url, options),
-    app.getPath('downloads'), remuxCollectedVideo);
+  const collector = new VideoCollector(ctx.dataDir, registry, view, app.getPath('downloads'), remuxCollectedVideo);
   const changed = () => {
     view.refreshPicker();
     ctx.window()?.webContents.send('video-collect:anchors-changed', collector.selection());
@@ -61,8 +60,8 @@ export function registerVideoCollectorIpc(
     collector.remove(ids);
     changed();
   });
-  ipcMain.handle('video-collect:run', async (_event, ids: string[]) => {
-    const task = collector.collect(ids, progress => ctx.window()?.webContents.send('video-collect:progress', progress));
+  const report = (progress: VideoCollectionProgress) => ctx.window()?.webContents.send('video-collect:progress', progress);
+  const run = async (task: Promise<VideoCollectionItem[]>) => {
     view.refreshPicker();
     try {
       const items = await task;
@@ -71,8 +70,16 @@ export function registerVideoCollectorIpc(
     } finally {
       changed();
     }
-  });
+  };
+  ipcMain.handle('video-collect:run', (_event, ids: string[]) => run(collector.collect(ids, report)));
+  ipcMain.handle('video-collect:retry', (_event, id: string) => run(collector.retry(id, report)));
   ipcMain.handle('video-collect:list', () => collector.list());
+  ipcMain.handle('video-collect:save-copy', (_event, id: string) => {
+    const item = collector.saveCopy(id);
+    if (item.status === 'collected') collector.remove([id]);
+    changed();
+    return item;
+  });
   ipcMain.handle('video-collect:reveal', (_event, id: string) => shell.showItemInFolder(collector.videoPath(id)));
   ipcMain.handle('video-collect:reveal-copy', (_event, id: string) => shell.showItemInFolder(collector.copyPath(id)));
 }
