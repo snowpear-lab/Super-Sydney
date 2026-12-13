@@ -10,7 +10,8 @@ import {
   type OpsPlatform,
   type OpsPlatformTask,
   type OpsSourceType,
-  type OpsTaskState
+  type OpsTaskState,
+  type VideoDraftSnapshot
 } from '../shared.ts';
 
 /**
@@ -81,6 +82,7 @@ export function migrateOpsTables(db: DatabaseSync): void {
       detail TEXT NOT NULL DEFAULT '',
       post_url TEXT NOT NULL DEFAULT '',
       filled_title TEXT NOT NULL DEFAULT '',
+      draft_json TEXT NOT NULL DEFAULT '',
       platform_schedule TEXT NOT NULL DEFAULT '',
       updated_at TEXT NOT NULL,
       PRIMARY KEY (episode_id, platform)
@@ -156,6 +158,10 @@ export function migrateOpsTables(db: DatabaseSync): void {
   if (!packColumns.has('neutral_copy')) {
     db.exec("ALTER TABLE ops_video_publish_packs ADD COLUMN neutral_copy TEXT NOT NULL DEFAULT ''");
   }
+  const taskColumns = db.prepare('PRAGMA table_info(ops_platform_tasks)').all();
+  if (!taskColumns.some(column => column.name === 'draft_json')) {
+    db.exec("ALTER TABLE ops_platform_tasks ADD COLUMN draft_json TEXT NOT NULL DEFAULT ''");
+  }
 }
 
 function episodeFromRow(row: Record<string, unknown>): OpsEpisode {
@@ -174,6 +180,15 @@ function episodeFromRow(row: Record<string, unknown>): OpsEpisode {
 }
 
 function taskFromRow(row: Record<string, unknown>): OpsPlatformTask {
+  let draft: VideoDraftSnapshot | undefined;
+  if (row.draft_json) {
+    try {
+      const snapshot = JSON.parse(String(row.draft_json));
+      if (['url', 'bodyHash', 'videoFingerprint', 'coverFingerprint'].every(key => typeof snapshot?.[key] === 'string')) {
+        draft = snapshot;
+      }
+    } catch {}
+  }
   const rawState = String(row.state ?? 'planned') as OpsTaskState;
   return {
     episodeId: Number(row.episode_id),
@@ -182,6 +197,7 @@ function taskFromRow(row: Record<string, unknown>): OpsPlatformTask {
     detail: String(row.detail ?? ''),
     postUrl: String(row.post_url ?? ''),
     filledTitle: String(row.filled_title ?? ''),
+    ...(draft ? { draft } : {}),
     platformSchedule: String(row.platform_schedule ?? ''),
     updatedAt: String(row.updated_at ?? '')
   };
@@ -291,6 +307,7 @@ export function deleteOpsEpisode(db: DatabaseSync, id: number): void {
 
 export type SetOpsTaskOptions = {
   detail?: string;
+  draft?: VideoDraftSnapshot;
   postUrl?: string;
   filledTitle?: string;
   platformSchedule?: string;
@@ -311,19 +328,21 @@ export function setOpsPlatformTask(
   const detail = options.detail !== undefined ? options.detail : prev?.detail ?? '';
   const postUrl = options.postUrl !== undefined && options.postUrl.trim() ? options.postUrl.trim() : prev?.postUrl ?? '';
   const filledTitle = options.filledTitle !== undefined && options.filledTitle.trim() ? options.filledTitle.trim() : prev?.filledTitle ?? '';
+  const draft = state === 'draft' ? options.draft ?? prev?.draft : undefined;
   const platformSchedule = options.platformSchedule !== undefined && options.platformSchedule.trim() ? options.platformSchedule.trim() : prev?.platformSchedule ?? '';
 
   db.prepare(`
-    INSERT INTO ops_platform_tasks (episode_id, platform, state, detail, post_url, filled_title, platform_schedule, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO ops_platform_tasks (episode_id, platform, state, detail, post_url, filled_title, platform_schedule, updated_at, draft_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(episode_id, platform) DO UPDATE SET
       state=excluded.state,
       detail=excluded.detail,
       post_url=excluded.post_url,
       filled_title=excluded.filled_title,
+      draft_json=excluded.draft_json,
       platform_schedule=excluded.platform_schedule,
       updated_at=excluded.updated_at
-  `).run(episodeId, platform, state, detail, postUrl, filledTitle, platformSchedule, now);
+  `).run(episodeId, platform, state, detail, postUrl, filledTitle, platformSchedule, now, draft ? JSON.stringify(draft) : '');
 
   db.prepare('UPDATE ops_episodes SET updated_at=? WHERE id=?').run(now, episodeId);
   return !prev || prev.state !== state || prev.detail !== detail || prev.postUrl !== postUrl;

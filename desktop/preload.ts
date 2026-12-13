@@ -113,6 +113,30 @@ const api: SydneyApi = {
   chooseVideoSoundEffect: id => ipcRenderer.invoke('video:sfx:choose', id),
   inspectVideoQuality: id => ipcRenderer.invoke('video:quality', id),
   openVideoFile: id => ipcRenderer.invoke('video:open-video', id),
+  listVideoPlatforms: () => ipcRenderer.invoke('video-platform:list'),
+  saveVideoPlatform: input => ipcRenderer.invoke('video-platform:save', input),
+  removeVideoPlatform: platform => ipcRenderer.invoke('video-platform:remove', platform),
+  getVideoCollectionView: platform => ipcRenderer.invoke('video-collect:view:state', platform),
+  openVideoCollectionView: platform => ipcRenderer.invoke('video-collect:view:open', platform),
+  closeVideoCollectionView: () => ipcRenderer.invoke('video-collect:view:close'),
+  setVideoCollectionViewBounds: bounds => ipcRenderer.invoke('video-collect:view:bounds', bounds),
+  videoCollectionViewGo: (platform, action) => ipcRenderer.invoke('video-collect:view:go', platform, action),
+  openVideoCollectionSource: (platform, url) => ipcRenderer.invoke('video-collect:view:source', platform, url),
+  searchVideoPlatforms: (platforms, query) => ipcRenderer.invoke('video-collect:search', platforms, query),
+  anchorVideoPages: platforms => ipcRenderer.invoke('video-collect:anchor', platforms),
+  collectVideoSelection: ids => ipcRenderer.invoke('video-collect:run', ids),
+  listVideoCollection: () => ipcRenderer.invoke('video-collect:list'),
+  revealCollectedVideo: id => ipcRenderer.invoke('video-collect:reveal', id),
+  onVideoCollectionViewChanged: callback => {
+    const listener = (_event: unknown, platform: string) => callback(platform);
+    ipcRenderer.on('video-collect:view-changed', listener);
+    return () => ipcRenderer.removeListener('video-collect:view-changed', listener);
+  },
+  onVideoCollectionProgress: callback => {
+    const listener = (_event: unknown, progress: Parameters<typeof callback>[0]) => callback(progress);
+    ipcRenderer.on('video-collect:progress', listener);
+    return () => ipcRenderer.removeListener('video-collect:progress', listener);
+  },
   getVideoPublisherView: platform => ipcRenderer.invoke('video-publish:view:state', platform),
   openVideoPublisherView: platform => ipcRenderer.invoke('video-publish:view:open', platform),
   closeVideoPublisherView: () => ipcRenderer.invoke('video-publish:view:close'),
@@ -236,6 +260,7 @@ const api: SydneyApi = {
   showRichdeepAssistant: () => ipcRenderer.invoke('richdeep:assistant:show'),
   hideRichdeepAssistant: () => ipcRenderer.invoke('richdeep:assistant:hide'),
   toggleRichdeepAssistant: () => ipcRenderer.invoke('richdeep:assistant:toggle'),
+  dragRichdeepAssistant: phase => ipcRenderer.invoke('richdeep:assistant:drag', phase),
   setAssistantView: view => ipcRenderer.invoke('assistant:view', view),
   getAssistantContext: () => ipcRenderer.invoke('assistant:context'),
   assistantStep: (task, history) => ipcRenderer.invoke('assistant:step', task, history),

@@ -46,6 +46,8 @@ import { SiteView } from './services/site-view';
 import { XhsView } from './services/xhs-view';
 import { VideoPublisherView } from './services/video-publisher-view';
 import { registerVideoPublisherIpc } from './ipc/video-publisher';
+import { VideoPlatformRegistry } from './services/video-platforms';
+import { registerVideoCollectorIpc } from './ipc/video-collector';
 import { registerOpsIpc } from './ipc/ops';
 import { migrateOpsTables } from './services/ops-store';
 import { useFeishuFetch } from './services/feishu-notify';
@@ -70,6 +72,7 @@ let capture: CaptureRuntime | undefined;
 let siteView: SiteView | undefined;
 let xhsView: XhsView | undefined;
 let videoPublisherView: VideoPublisherView | undefined;
+let videoCollectionView: VideoPublisherView | undefined;
 let embeddedViews: { closeAll(): void; dispose(): void } | undefined;
 
 /**
@@ -80,6 +83,7 @@ function closeEmbeddedViews(): void {
   siteView?.close();
   xhsView?.close();
   videoPublisherView?.close();
+  videoCollectionView?.close();
   embeddedViews?.closeAll();
 }
 
@@ -250,10 +254,13 @@ if (primaryInstance) app.whenReady().then(() => {
   registerContentIpc(ctx);
   registerVideoIpc(ctx);
   xhsView = new XhsView(ctx);
-  videoPublisherView = new VideoPublisherView(ctx);
+  const videoPlatforms = new VideoPlatformRegistry(ctx.dataDir);
+  videoPublisherView = new VideoPublisherView(ctx, videoPlatforms);
+  videoCollectionView = new VideoPublisherView(ctx, videoPlatforms, 'video-collect');
   registerIpIpc(ctx);
   registerXhsIpc(ctx, xhsView);
   registerVideoPublisherIpc(ctx, videoPublisherView);
+  registerVideoCollectorIpc(ctx, videoPlatforms, videoPublisherView, videoCollectionView);
   registerOpsIpc(ctx, videoPublisherView);
   registerWeWriteIpc(ctx);
   registerModelIpc(ctx);
@@ -263,13 +270,14 @@ if (primaryInstance) app.whenReady().then(() => {
   registerRechargeIpc(ctx);
   registerHeroSmsIpc(ctx);
   // 变现分组里固定嵌入的站点（闲鱼、16688）：每个站点一个独立会话的视图。
-  embeddedViews = registerEmbeddedIpc(ctx, siteView, xhsView, videoPublisherView);
+  embeddedViews = registerEmbeddedIpc(ctx, siteView, xhsView, videoPublisherView, videoCollectionView);
   let installingUpdate = false;
   const disposeRuntimeViews = () => {
     capture?.dispose();
     siteView?.dispose();
     xhsView?.dispose();
     videoPublisherView?.dispose();
+    videoCollectionView?.dispose();
     embeddedViews?.dispose();
   };
   // 网页地址的记录是攒一会儿再落盘的，退出前补写一次；若正在执行热更新替换，立即销毁常驻视图与数据库连接以释放文件锁。
@@ -298,6 +306,7 @@ app.on('window-all-closed', () => {
   siteView?.dispose();
   xhsView?.dispose();
   videoPublisherView?.dispose();
+  videoCollectionView?.dispose();
   embeddedViews?.dispose();
   if (process.platform !== 'darwin') app.quit();
 });

@@ -8,8 +8,7 @@ import type {
   VideoPublishPackView,
   VideoPublishPlatform,
   VideoPublishProgress,
-  VideoPublishResult,
-  VideoPublisherViewState
+  VideoPublishResult
 } from '../../shared';
 import {
   COVER_RATIO_SPECS,
@@ -18,13 +17,16 @@ import {
   isOpsStateLocked
 } from '../../shared';
 import { formatDuration, isRenderFresh } from '../../services/video-pipeline';
+import { draftPlan, trackDraftProgress } from '../../services/video-draft';
 import {
   PLATFORM_COPY_RULES,
   charCount,
   composePlatformBody,
   validateVideoPublishPack
 } from '../../services/video-publish-validate';
-import { Dropzone, Icon, TagEditor, readableError, visibleStageBounds, type IconName } from '../ui';
+import { ConfirmButton, Dropzone, Icon, TagEditor, readableError, type IconName } from '../ui';
+import type { PlatformControls } from './PlatformSettings';
+import { usePlatformBrowser } from './usePlatformBrowser';
 
 const statusNames: Record<VideoPublishItemStatus, string> = {
   pending: '等待',
@@ -70,14 +72,24 @@ export function PublisherTab({
   project,
   overlay,
   notify,
+  platforms,
+  managePlatforms,
+  onBusyChange,
   onProjectUpserted
-}: {
+}: PlatformControls & {
   project: VideoProject | null;
   overlay: boolean;
   notify: (message: string) => void;
+  onBusyChange: (busy: boolean) => void;
   onProjectUpserted: (project: VideoProject, select?: boolean) => void;
 }) {
-  const [activePlatform, setActivePlatform] = useState<VideoPublishPlatform>('douyin');
+  const {
+    active, selectPlatform, viewState, setViewState, setExpanded, showExpanded, panelRef, stageRef, expandButtonRef
+  } = usePlatformBrowser('publish', platforms, overlay, notify);
+  const webPlatform = active?.id ?? 'douyin';
+  const activeMeta = VIDEO_PUBLISH_PLATFORMS.find(item => item.value === webPlatform) ?? VIDEO_PUBLISH_PLATFORMS[0];
+  const activePlatform = activeMeta.value;
+  const manual = active?.builtin === false;
   const [targets, setTargets] = useState<VideoPublishPlatform[]>(VIDEO_PUBLISH_PLATFORMS.map(item => item.value));
   const [forceRefill, setForceRefill] = useState(false);
   const [packView, setPackView] = useState<VideoPublishPackView | null>(null);
@@ -89,117 +101,90 @@ export function PublisherTab({
   const [dirtyTitle, setDirtyTitle] = useState(false);
   const [showVideoPreview, setShowVideoPreview] = useState(false);
   const [copyDropActive, setCopyDropActive] = useState(false);
-  const [viewState, setViewState] = useState<VideoPublisherViewState | null>(null);
   const [busy, setBusy] = useState('');
   const [progress, setProgress] = useState<Partial<Record<VideoPublishPlatform, VideoPublishProgress>>>({});
   const [result, setResult] = useState<VideoPublishResult | null>(null);
-  const panelRef = useRef<HTMLElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
+  const packRequest = useRef(0);
+  const runningJob = useRef<ReturnType<typeof trackDraftProgress> | null>(null);
 
-  const activeMeta = VIDEO_PUBLISH_PLATFORMS.find(item => item.value === activePlatform)!;
   const isDirectUpload = project?.options.workflow === 'direct-upload';
   const ready = Boolean(project && project.assets.video && isRenderFresh(project));
   const hasCover = Boolean(project?.coverPath?.trim());
 
-  const applyPackView = useCallback((next: VideoPublishPackView) => {
+  const applyPackView = useCallback((next: VideoPublishPackView, keepEdits = false) => {
+    packRequest.current++;
     setPackView(next);
+    if (keepEdits) {
+      setCopiesDraft(current => current ?? next.pack.copies);
+      return;
+    }
     setCopiesDraft(next.pack.copies);
     setScheduleDraft(next.pack.scheduledAt);
     setNeutralCopyDraft(next.pack.neutralCopy);
     setDirtyPack(false);
   }, []);
 
-  const loadPack = useCallback(async (projectId: number) => {
+  const loadPack = useCallback(async (projectId: number, keepEdits = false) => {
+    const request = ++packRequest.current;
     const next = await window.sydney.getVideoPublishPack(projectId);
-    applyPackView(next);
+    if (request === packRequest.current) applyPackView(next, keepEdits);
   }, [applyPackView]);
+
+  const markPackDirty = () => {
+    packRequest.current++;
+    setDirtyPack(true);
+  };
 
   useEffect(() => {
     setShowVideoPreview(false);
     setProgress({});
     setResult(null);
-    if (!project) {
-      setPackView(null);
-      setCopiesDraft(null);
-      setScheduleDraft('');
-      setDirtyPack(false);
-      setDirtyTitle(false);
-      return;
-    }
-    setTitleDraft(project.title);
+    setForceRefill(false);
+    setPackView(null);
+    setCopiesDraft(null);
+    setScheduleDraft('');
+    setNeutralCopyDraft('');
+    setDirtyPack(false);
+    setTitleDraft(project?.title ?? '');
     setDirtyTitle(false);
-    void loadPack(project.id).catch(error => notify(readableError(error)));
-  }, [project?.id, loadPack, notify]);
+    return () => { packRequest.current++; };
+  }, [project?.id]);
 
   // 同一项目在外部更新封面、成片或标题时刷新发布包视图（不冲掉用户未保存的编辑）。
   useEffect(() => {
     if (!project) return;
-    if (!dirtyTitle) setTitleDraft(project.title);
-    if (!dirtyPack) {
-      void loadPack(project.id).catch(() => undefined);
-    }
-  }, [project?.updatedAt, project?.coverPath, project?.assets.video?.renderedAt]);
+    const sameProject = packView?.pack.projectId === project.id;
+    if (!sameProject || !dirtyTitle) setTitleDraft(project.title);
+    void loadPack(project.id, sameProject && dirtyPack).catch(error => notify(readableError(error)));
+  }, [project?.id, project?.updatedAt, project?.coverPath, project?.assets.video?.renderedAt, loadPack, notify]);
 
   useEffect(() => {
     if (!project) return;
     return window.sydney.onOpsChanged(() => {
-      if (!dirtyPack) void loadPack(project.id).catch(() => undefined);
+      void loadPack(project.id, dirtyPack).catch(() => undefined);
     });
   }, [project?.id, dirtyPack, loadPack]);
 
-  const refresh = useCallback((platform = activePlatform) => {
-    void window.sydney.getVideoPublisherView(platform).then(next => {
-      if (next.platform === platform) setViewState(next);
-    }).catch(() => undefined);
-  }, [activePlatform]);
-
-  useEffect(() => {
-    refresh(activePlatform);
-    const off = window.sydney.onVideoPublisherViewChanged(platform => {
-      if (platform === activePlatform) refresh(platform);
-      else setActivePlatform(platform);
-    });
-    return off;
-  }, [activePlatform, refresh]);
-
   useEffect(() => window.sydney.onVideoPublishProgress(next => {
-    setActivePlatform(next.platform);
+    const action = runningJob.current?.(next);
+    if (!action || action === 'ignore') return;
+    if (action === 'follow') selectPlatform(next.platform, false);
     setProgress(current => ({ ...current, [next.platform]: next }));
-  }), []);
+  }), [selectPlatform]);
 
-  const readStage = useCallback(() => visibleStageBounds(stageRef.current), []);
-  useEffect(() => {
-    if (overlay) {
-      void window.sydney.closeVideoPublisherView();
-      return;
-    }
-    let alive = true;
-    void window.sydney.openVideoPublisherView(activePlatform).then(next => {
-      if (alive) setViewState(next);
-    }).catch(error => notify(readableError(error)));
-    const report = () => void window.sydney.setVideoPublisherViewBounds(readStage()).catch(() => undefined);
-    report();
-    const observer = new ResizeObserver(report);
-    if (stageRef.current) observer.observe(stageRef.current);
-    if (panelRef.current) observer.observe(panelRef.current);
-    window.addEventListener('resize', report);
-    window.addEventListener('scroll', report, true);
-    return () => {
-      alive = false;
-      observer.disconnect();
-      window.removeEventListener('resize', report);
-      window.removeEventListener('scroll', report, true);
-      void window.sydney.closeVideoPublisherView().catch(() => undefined);
-    };
-  }, [activePlatform, overlay, readStage, notify]);
+  const batchMode: VideoPublishMode = forceRefill ? 'draft-force' : 'draft';
+  const plan = useMemo(() => draftPlan(
+    targets.filter(platform => !copiesDraft?.[platform].skip), batchMode, packView?.episode?.tasks ?? []
+  ), [targets, copiesDraft, batchMode, packView?.episode]);
+  const batchReady = Boolean(!manual && project && copiesDraft && plan.targets.length && (!plan.needsUpload || ready));
 
   const liveValidation = useMemo(() => {
     if (!copiesDraft) return packView?.validation ?? null;
     return validateVideoPublishPack(
       { copies: copiesDraft },
-      { targetPlatforms: targets, faststart: packView?.validation.faststart ?? null }
+      { targetPlatforms: plan.targets, faststart: plan.needsUpload ? packView?.validation.faststart : null }
     );
-  }, [copiesDraft, targets, packView?.validation]);
+  }, [copiesDraft, plan, packView?.validation]);
 
   const platformErrorCount = useMemo(() => {
     const counts = new Map<VideoPublishPlatform, number>();
@@ -225,17 +210,25 @@ export function PublisherTab({
   );
 
   const patchActiveCopy = (patch: Partial<VideoPlatformCopy>) => {
-    if (!copiesDraft) return;
+    if (!copiesDraft || busy) return;
     setCopiesDraft({
       ...copiesDraft,
       [activePlatform]: { ...copiesDraft[activePlatform], ...patch }
     });
-    setDirtyPack(true);
+    markPackDirty();
   };
 
   const run = async (key: string, action: () => Promise<void>) => {
     setBusy(key);
-    try { await action(); } catch (error) { notify(readableError(error)); } finally { setBusy(''); }
+    onBusyChange(true);
+    try {
+      await action();
+    } catch (error) {
+      notify(readableError(error));
+    } finally {
+      setBusy('');
+      onBusyChange(false);
+    }
   };
 
   /** 若当前没有选中项目，先自动新建一个直发任务，让用户先传封面或先写中性文案都不丢内容。 */
@@ -262,8 +255,9 @@ export function PublisherTab({
     return { savedProject: current, savedPackView };
   };
 
-  const attachVideoFile = (filePath: string, createNew: boolean) => void run('upload-video', async () => {
+  const attachVideo = async (filePath: string, createNew: boolean) => {
     const targetId = !createNew && project?.options.workflow === 'direct-upload' ? project.id : null;
+    if (targetId && (dirtyPack || dirtyTitle)) await persistAll();
     const seedTitle = targetId || !project ? titleDraft.trim() : '';
     const res = await window.sydney.attachDirectUploadVideo(targetId, filePath, seedTitle);
     onProjectUpserted(res.project, true);
@@ -277,49 +271,36 @@ export function PublisherTab({
       applyPackView(res.packView);
     }
     notify(res.notice || `已上传本地视频「${res.packView.videoMeta?.fileName ?? res.project.title}」`);
-  });
+  };
+
+  const attachVideoFile = (filePath: string, createNew: boolean) => void run('upload-video', () => attachVideo(filePath, createNew));
 
   const pickAndAttachVideo = (createNew: boolean) => void run('upload-video', async () => {
     const picked = await window.sydney.pickDirectUploadVideo();
-    if (!picked) return;
-    const targetId = !createNew && project?.options.workflow === 'direct-upload' ? project.id : null;
-    const seedTitle = targetId || !project ? titleDraft.trim() : '';
-    const res = await window.sydney.attachDirectUploadVideo(targetId, picked, seedTitle);
-    onProjectUpserted(res.project, true);
-    setTitleDraft(res.project.title);
-    setDirtyTitle(false);
-    if (!project && neutralCopyDraft.trim() && !res.packView.pack.neutralCopy.trim()) {
-      const savedPack = await window.sydney.saveVideoPublishPack(res.project.id, { neutralCopy: neutralCopyDraft });
-      applyPackView(savedPack);
-    } else {
-      applyPackView(res.packView);
-    }
-    notify(res.notice || `已上传本地视频「${res.packView.videoMeta?.fileName ?? res.project.title}」`);
+    if (picked) await attachVideo(picked, createNew);
   });
 
-  const attachCoverFile = (filePath: string) => void run('upload-cover', async () => {
+  const attachCover = async (filePath: string) => {
     const target = await ensureProject();
+    if (!project && dirtyPack) await persistAll(target);
     const res = await window.sydney.attachDirectUploadCover(target.id, filePath);
     onProjectUpserted(res.project, false);
-    applyPackView(res.packView);
+    applyPackView(res.packView, Boolean(project && dirtyPack));
     notify('已上传封面图片，发布时将自动生成各平台所需比例封面');
-  });
+  };
+
+  const attachCoverFile = (filePath: string) => void run('upload-cover', () => attachCover(filePath));
 
   const pickAndAttachCover = () => void run('upload-cover', async () => {
     const picked = await window.sydney.pickDirectUploadCover();
-    if (!picked) return;
-    const target = await ensureProject();
-    const res = await window.sydney.attachDirectUploadCover(target.id, picked);
-    onProjectUpserted(res.project, false);
-    applyPackView(res.packView);
-    notify('已上传封面图片，发布时将自动生成各平台所需比例封面');
+    if (picked) await attachCover(picked);
   });
 
   const importNeutralCopy = (filePath?: string) => void run('import-copy', async () => {
     const imported = await window.sydney.importDirectUploadCopy(filePath);
     if (!imported) return;
     setNeutralCopyDraft(imported.text);
-    setDirtyPack(true);
+    markPackDirty();
     notify(`已导入中性文案（${charCount(imported.text)} 字）`);
   });
 
@@ -373,19 +354,18 @@ export function PublisherTab({
   const deriveCovers = () => void run('variants', async () => {
     if (!project) return;
     const next = await window.sydney.generateVideoCoverVariants(project.id);
-    setPackView(next);
+    applyPackView(next, dirtyPack);
     notify(`已生成 ${next.coverVariants.length} 张多比例衍生封面（3:4 / 4:3 / 16:9 / 9:16）`);
   });
 
   const navigate = (kind: 'home' | 'creator' | 'upload') => void run('navigate', async () => {
-    setViewState(await window.sydney.navigateVideoPublisherView(activePlatform, { kind }));
+    setViewState(await window.sydney.navigateVideoPublisherView(webPlatform, { kind }));
   });
   const go = (action: 'back' | 'reload') => void run('navigate', async () => {
-    setViewState(await window.sydney.videoPublisherViewGo(activePlatform, action));
+    setViewState(await window.sydney.videoPublisherViewGo(webPlatform, action));
   });
-  const openPlatform = (platform: VideoPublishPlatform) => {
-    setActivePlatform(platform);
-    setViewState(null);
+  const openPlatform = (platform: string) => {
+    if (!busy && !overlay && platform !== webPlatform) selectPlatform(platform);
   };
   const toggleTarget = (platform: VideoPublishPlatform) => {
     setTargets(current => current.includes(platform)
@@ -393,9 +373,9 @@ export function PublisherTab({
       : [...current, platform]);
   };
 
-  const executePublish = async (projectId: number) => {
+  const executePublish = async (projectId: number, platforms: VideoPublishPlatform[], mode: VideoPublishMode) => {
     setResult(null);
-    setProgress(Object.fromEntries(targets.map(platform => [platform, {
+    setProgress(Object.fromEntries(platforms.map(platform => [platform, {
       jobId: 'pending',
       projectId,
       platform,
@@ -404,32 +384,42 @@ export function PublisherTab({
       at: new Date().toISOString()
     }])) as Partial<Record<VideoPublishPlatform, VideoPublishProgress>>);
 
-    const mode: VideoPublishMode = forceRefill ? 'draft-force' : 'draft';
-    const next = await window.sydney.publishVideoToPlatforms(projectId, targets, mode);
-    setResult(next);
-    await loadPack(projectId);
-    setForceRefill(false);
+    runningJob.current = trackDraftProgress(projectId);
+    let next: VideoPublishResult;
+    try {
+      next = await window.sydney.publishVideoToPlatforms(projectId, platforms, mode);
+      setResult(next);
+      setProgress(Object.fromEntries(next.items.map(item => [item.platform, item])));
+    } catch (error) {
+      setProgress({});
+      throw error;
+    } finally {
+      runningJob.current = null;
+      setForceRefill(false);
+      await loadPack(projectId).catch(() => undefined);
+    }
 
     const lockedCount = next.items.filter(item => item.locked).length;
     const drafts = next.items.filter(item => item.status === 'draft' && !item.locked).length;
     const failed = next.items.filter(item => item.status === 'failed').length;
-    notify([
-      drafts ? `${drafts} 个平台已自动上传并填好草稿（请核对后手动点发布）` : '',
+    notify(next.items.length === 1 ? next.items[0].message : [
+      drafts ? `${drafts} 个平台已填好草稿，请核对并确认保存` : '',
       lockedCount ? `${lockedCount} 个防重保护跳过` : '',
       failed ? `${failed} 个失败` : ''
     ].filter(Boolean).join('，') || '发布任务已结束');
   };
 
-  const publish = () => void run('publish', async () => {
+  const publish = (singleMode?: 'draft-update' | 'draft-reupload') => void run('publish', async () => {
     if (!project) throw new Error('请先上传或选择一条视频');
-    if (!targets.length) throw new Error('请至少勾选一个发布平台');
+    const platforms = singleMode ? [activePlatform] : targets;
+    if (!platforms.length) throw new Error('请至少勾选一个发布平台');
     if (dirtyPack || dirtyTitle) await persistAll(project);
-    await executePublish(project.id);
+    await executePublish(project.id, platforms, singleMode ?? batchMode);
   });
 
   /** 一键联动：保存中性文案 → AI 生成四平台专属文案 → 硬校验 → 自动上传视频/封面并填好四平台草稿。 */
   const generateAndPublishAll = () => void run('auto-pipeline', async () => {
-    if (!project || !ready) throw new Error('请先上传本地视频或渲染有效成片');
+    if (!project || !batchReady) throw new Error('请先选择可分发的平台和视频');
     if (!targets.length) throw new Error('请至少勾选一个发布平台');
     if (!canGenerateCopy) throw new Error('请先填写或导入中性文案');
 
@@ -446,16 +436,16 @@ export function PublisherTab({
     }
 
     const check = validateVideoPublishPack(generatedView.pack, {
-      targetPlatforms: targets,
-      faststart: generatedView.validation.faststart
+      targetPlatforms: plan.targets,
+      faststart: plan.needsUpload ? generatedView.validation.faststart : null
     });
     if (!check.ok) {
       const firstError = check.issues.find(item => item.level === 'error');
       throw new Error(`四平台文案已生成，但存在硬校验项需处理：${firstError?.message ?? '请查看下方校验提示'}`);
     }
 
-    notify('四平台文案已就绪，开始自动上传视频、封面并填入各平台草稿…');
-    await executePublish(savedProject.id);
+    notify('四平台文案已就绪，开始填写草稿…');
+    await executePublish(savedProject.id, targets, batchMode);
   });
 
   const blockingErrors = liveValidation?.issues.filter(i => i.level === 'error') ?? [];
@@ -470,6 +460,12 @@ export function PublisherTab({
           <h4>上传视频、封面与中性文案，自动生成四平台专属文案并分发</h4>
         </div>
         <div className="publisher-pack-actions">
+          <button type="button" className="button button-secondary button-small" disabled={Boolean(busy)} onClick={managePlatforms}>
+            添加 / 管理平台
+          </button>
+          <button type="button" className="button button-secondary button-small" onClick={() => setExpanded(true)}>
+            <Icon name="window" size={14} />查看平台网页
+          </button>
           <button type="button" className="button button-primary button-small" disabled={busy !== ''} onClick={() => pickAndAttachVideo(true)}>
             <Icon name="upload" size={14} />{busy === 'upload-video' ? '处理视频中…' : '上传新视频直发'}
           </button>
@@ -620,7 +616,7 @@ export function PublisherTab({
                     type="button"
                     className="button button-quiet button-small"
                     disabled={busy !== ''}
-                    onClick={() => { setNeutralCopyDraft(project.script); setDirtyPack(true); }}
+                    onClick={() => { setNeutralCopyDraft(project.script); markPackDirty(); }}
                   >
                     填入项目口播稿
                   </button>
@@ -632,7 +628,7 @@ export function PublisherTab({
               className={copyDropActive ? 'is-drop-active' : ''}
               value={neutralCopyDraft}
               disabled={busy !== ''}
-              onChange={event => { setNeutralCopyDraft(event.target.value); setDirtyPack(true); }}
+              onChange={event => { setNeutralCopyDraft(event.target.value); markPackDirty(); }}
               onDragOver={event => { event.preventDefault(); if (busy === '') setCopyDropActive(true); }}
               onDragLeave={() => setCopyDropActive(false)}
               onDrop={handleNeutralCopyDrop}
@@ -652,11 +648,11 @@ export function PublisherTab({
             <button
               type="button"
               className="button button-secondary"
-              disabled={busy !== '' || !ready || !targets.length || !canGenerateCopy}
-              title={!ready ? '请先在左侧上传视频或选择已有有效成片' : '按中性文案自动写好四平台文案后，直接依次上传视频、封面并填入各平台草稿'}
+              disabled={busy !== '' || !batchReady || !canGenerateCopy}
+              title="生成四平台文案后，按下方选择上传视频或更新原草稿"
               onClick={generateAndPublishAll}
             >
-              <Icon name="send" size={14} />{busy === 'auto-pipeline' ? '生成并分发中…' : `一键生成文案并分发到 ${targets.length} 个平台`}
+              <Icon name="send" size={14} />{busy === 'auto-pipeline' ? '生成并分发中…' : `一键生成文案并分发到 ${plan.targets.length} 个平台`}
             </button>
             {(dirtyPack || dirtyTitle) && project && (
               <button
@@ -684,11 +680,11 @@ export function PublisherTab({
         const errCount = platformErrorCount.get(item.value) ?? 0;
         return <button
           key={item.value}
-          className={`publisher-platform-tab ${activePlatform === item.value ? 'is-active' : ''}`}
+          className={`publisher-platform-tab ${webPlatform === item.value ? 'is-active' : ''}`}
           type="button"
           role="tab"
-          aria-selected={activePlatform === item.value}
-          disabled={(busy === 'publish' || busy === 'auto-pipeline') && activePlatform !== item.value}
+          aria-selected={webPlatform === item.value}
+          disabled={Boolean(busy)}
           onClick={() => openPlatform(item.value)}
         >
           <span>{item.label}</span>
@@ -699,9 +695,27 @@ export function PublisherTab({
           </span>
         </button>;
       })}
+      {platforms.filter(item => !item.builtin).map(item => <button key={item.id} type="button" role="tab"
+        className={`publisher-platform-tab ${webPlatform === item.id ? 'is-active' : ''}`}
+        aria-selected={webPlatform === item.id} disabled={Boolean(busy)} onClick={() => openPlatform(item.id)}>
+        <span>{item.label}</span><small>手动</small>
+      </button>)}
     </div>
 
-    {project && activeCopy && <div className="publisher-pack-card">
+    {manual && <div className="publisher-pack-card">
+      <header className="publisher-pack-head">
+        <div><h4>{active.label} · 手动分发</h4>
+          <p className="site-privacy">请在发布页手动上传视频并填写文案。批量填稿仅适用于四个内置平台。</p>
+        </div>
+        <div className="publisher-pack-actions">
+          <button className="button button-secondary button-small" disabled={!neutralCopyDraft.trim()} type="button"
+            onClick={() => void navigator.clipboard.writeText(neutralCopyDraft).then(() => notify('中性文案已复制')).catch(reason => notify(readableError(reason)))}>复制中性文案</button>
+          <button className="button button-primary button-small" type="button" disabled={Boolean(busy)}
+            onClick={() => { navigate('upload'); setExpanded(true); }}>打开发布页</button>
+        </div>
+      </header>
+    </div>}
+    {!manual && project && activeCopy && <div className="publisher-pack-card">
       <header className="publisher-pack-head">
         <div>
           <span className="eyebrow">Step 2 · 多平台差异化发布包 · {activeMeta.label}</span>
@@ -749,7 +763,7 @@ export function PublisherTab({
           <input
             value={scheduleDraft}
             disabled={busy !== ''}
-            onChange={e => { setScheduleDraft(e.target.value); setDirtyPack(true); }}
+            onChange={event => { setScheduleDraft(event.target.value); markPackDirty(); }}
             placeholder="如 2026-11-28 18:00（留空为随时发）"
           />
         </label>
@@ -765,9 +779,10 @@ export function PublisherTab({
           />
         </label>
 
-        <div className="publisher-field publisher-field-full">
+        <div className="publisher-field publisher-field-full" inert={Boolean(busy)}>
           <span>话题标签（最多建议 {activeRule.maxTags} 个，回车添加，自动附在正文末尾）</span>
           <TagEditor
+            key={`${project.id}-${activePlatform}`}
             values={activeCopy.tags}
             onChange={tags => patchActiveCopy({ tags })}
             placeholder="输入话题词（无需输入 #）回车添加"
@@ -782,7 +797,7 @@ export function PublisherTab({
         </div>)}
       </div>}
 
-      {liveValidation && <div className={`publisher-validation ${!liveValidation.ok ? 'is-error' : warnings.length ? 'is-warn' : 'is-ok'}`}>
+      {liveValidation && plan.targets.length > 0 && <div className={`publisher-validation ${!liveValidation.ok ? 'is-error' : warnings.length ? 'is-warn' : 'is-ok'}`}>
         <div className="publisher-validation-summary">
           <Icon name={!liveValidation.ok ? 'alert' : 'check'} size={14} />
           <strong>
@@ -790,7 +805,7 @@ export function PublisherTab({
               ? `存在 ${blockingErrors.length} 项硬性校验未通过（阻止上传）`
               : warnings.length
                 ? `硬校验通过，有 ${warnings.length} 条防限流建议`
-                : '文案字数、防引流规则与 MP4 faststart 校验全部通过'}
+                : plan.needsUpload ? '文案字数、防引流规则与 MP4 faststart 校验全部通过' : '草稿文案校验通过'}
           </strong>
           {liveValidation.faststart === true && <span className="badge badge-on">faststart ✓</span>}
           {liveValidation.faststart === false && <span className="badge badge-error">缺少 faststart</span>}
@@ -804,12 +819,28 @@ export function PublisherTab({
 
       {activeTask && <div className="publisher-task-meta">
         <span>当前平台状态：<strong>{OPS_STATE_LABELS[activeTask.state]}</strong></span>
+        {activeTask.state === 'draft' && <>
+          <span>更新标题、正文、话题和变更的封面，保留原视频。请在下方核对并保存。</span>
+          <div className="publisher-pack-actions">
+            <button type="button" className="button button-primary button-small" disabled={Boolean(busy) || activeCopy.skip} onClick={() => publish('draft-update')}>
+              更新此草稿
+            </button>
+            <ConfirmButton
+              key={`${project.id}-${activePlatform}`}
+              className="button button-quiet button-small"
+              disabled={Boolean(busy) || !ready || activeCopy.skip}
+              armedLabel="可能新增草稿，确认重传？"
+              title="仅在更换成片或找不到原稿时使用，可能新增一份草稿"
+              onConfirm={() => publish('draft-reupload')}
+            >重新上传视频</ConfirmButton>
+          </div>
+        </>}
         {activeTask.postUrl && <button type="button" className="button button-quiet button-small" onClick={() => void window.sydney.openXhsLink(activeTask.postUrl)}><Icon name="link" size={13} />查看线上作品</button>}
       </div>}
     </div>}
 
     {/* ── Step 3: 多平台分发控制栏 & 内嵌平台窗口 ──────────────────────── */}
-    <div className="publisher-action-card">
+    {!manual && <div className="publisher-action-card">
       <div className="publisher-project">
         <span className="eyebrow">Step 3 · 多平台自动上传并填草稿</span>
         <strong>{project ? titleDraft || project.title || project.topic || '未命名视频' : '还没有上传或选择视频'}</strong>
@@ -821,27 +852,22 @@ export function PublisherTab({
           <input type="checkbox" checked={targets.includes(item.value)} disabled={busy !== ''} onChange={() => toggleTarget(item.value)} />
           <span>{item.label}</span>
         </label>)}
-        <label className={`publisher-force-toggle ${forceRefill ? 'is-checked' : ''}`} title="默认跳过已填过草稿或已发布的平台，防止同一视频重复上传触发风控">
+        <label className={`publisher-force-toggle ${forceRefill ? 'is-checked' : ''}`} title="更新已选平台的原草稿，未分发的平台正常上传。已定时和已发布的平台始终跳过">
           <input type="checkbox" checked={forceRefill} disabled={busy !== ''} onChange={e => setForceRefill(e.target.checked)} />
-          <span>强制重填已锁定平台</span>
+          <span>覆盖已填草稿</span>
         </label>
       </div>
       <div className="publisher-run">
-        <button className="button button-primary" type="button" disabled={busy !== '' || !ready || !targets.length || blockingErrors.length > 0} onClick={publish}>
-          {busy === 'publish' || busy === 'auto-pipeline' ? '多平台处理中…' : `一键填草稿到 ${targets.length} 个平台`}
+        <button className="button button-primary" type="button" disabled={busy !== '' || !batchReady || blockingErrors.length > 0} onClick={() => publish()}>
+          {busy === 'publish' || busy === 'auto-pipeline' ? '草稿处理中…'
+            : !targets.length ? '请选择平台' : !plan.targets.length ? '已跳过所选平台'
+            : `${forceRefill ? '填写或更新' : '一键填写'} ${plan.targets.length} 个平台草稿`}
         </button>
+        {targets.some(platform => taskByPlatform.get(platform)?.state === 'draft') && (
+          <small>{forceRefill ? '原草稿只更新内容，不重传视频' : '要修改原稿，请勾选「覆盖已填草稿」'}</small>
+        )}
       </div>
-    </div>
-
-    <div className="site-bar publisher-toolbar" aria-label={`${activeMeta.label}发布窗口工具栏`}>
-      <button className="button button-quiet button-small" type="button" disabled={busy !== '' || !viewState?.canGoBack} onClick={() => go('back')}><Icon name="undo" size={14} />后退</button>
-      <button className="button button-quiet button-small" type="button" disabled={busy !== ''} onClick={() => go('reload')}><Icon name="refresh" size={14} />刷新</button>
-      <button className="button button-quiet button-small" type="button" disabled={busy !== ''} onClick={() => navigate('home')}>{activeMeta.label}首页</button>
-      <button className="button button-quiet button-small" type="button" disabled={busy !== ''} onClick={() => navigate('creator')}>创作者中心</button>
-      <button className="button button-quiet button-small" type="button" disabled={busy !== ''} onClick={() => navigate('upload')}>发布视频</button>
-      <span className="flow-spacer" />
-      <button className="button button-secondary button-small" type="button" disabled={busy !== ''} onClick={() => void window.sydney.openVideoPublisherInBrowser(activePlatform)}>在浏览器打开</button>
-    </div>
+    </div>}
 
     {Boolean(Object.keys(progress).length) && <ol className="publisher-results" aria-label="发布结果">
       {VIDEO_PUBLISH_PLATFORMS.filter(item => progress[item.value]).map(item => {
@@ -849,21 +875,45 @@ export function PublisherTab({
         return <li key={item.value} className={`publish-result publish-result-${current.status}`}>
           <Icon name={statusIcons[current.status]} size={15} />
           <div><strong>{item.label} · {statusNames[current.status]}</strong><span>{current.message}</span></div>
-          {current.status === 'failed' || current.status === 'needs-review' || current.status === 'draft' ? <button type="button" className="button button-quiet button-small" onClick={() => openPlatform(item.value)}>查看页面</button> : null}
+          {current.status === 'failed' || current.status === 'needs-review' || current.status === 'draft' ? <button type="button" className="button button-quiet button-small" disabled={Boolean(busy)} onClick={() => {
+            openPlatform(item.value);
+            setExpanded(true);
+          }}>查看页面</button> : null}
         </li>;
       })}
     </ol>}
 
-    {(viewState?.error) && <p className="site-error" role="alert"><Icon name="alert" size={14} /><span>{viewState.error}</span></p>}
+    <p className="site-privacy">每个平台独立登录。工作台只填写草稿，请在平台页面核对、保存并手动确认发布。</p>
     <p className="site-meta">
-      <span>{activeMeta.label}当前页面</span>
+      <span>{active?.label}当前页面</span>
       <strong>{viewState?.title || viewState?.url || '正在打开…'}</strong>
       {viewState?.loading && <span>载入中…</span>}
       {result && <span>任务 {result.jobId.slice(0, 8)}</span>}
     </p>
-    <div ref={stageRef} className="site-stage publisher-stage">
-      <p className="site-stage-hint">{viewState?.loading ? `正在打开${activeMeta.label}…` : `${activeMeta.label}页面正在接管这块区域`}</p>
+    <div className="publisher-browser-slot">
+      <div className={`publisher-browser${showExpanded ? ' is-expanded' : ''}`}>
+        <div className="site-bar publisher-toolbar" role="group" aria-label={`${active?.label}发布窗口工具栏`}>
+          <select className="input" aria-label="切换平台网页" value={webPlatform} disabled={Boolean(busy)}
+            onChange={event => openPlatform(event.target.value)}>
+            {platforms.map(item => <option key={item.id} value={item.id}>{item.label}{item.builtin ? '' : ' · 手动'}</option>)}
+          </select>
+          <button className="button button-quiet button-small" type="button" disabled={busy !== '' || !viewState?.canGoBack} onClick={() => go('back')}><Icon name="undo" size={14} />后退</button>
+          <button className="button button-quiet button-small" type="button" disabled={busy !== ''} onClick={() => go('reload')}><Icon name="refresh" size={14} />刷新</button>
+          <button className="button button-quiet button-small" type="button" disabled={busy !== ''} onClick={() => navigate('home')}>首页</button>
+          <button className="button button-quiet button-small" type="button" disabled={busy !== ''} onClick={() => navigate('creator')}>创作者中心</button>
+          <button className="button button-quiet button-small" type="button" disabled={busy !== ''} onClick={() => navigate('upload')}>发布视频</button>
+          <span className="flow-spacer" />
+          <button className="button button-secondary button-small" type="button" disabled={busy !== ''} onClick={() => void window.sydney.openVideoPublisherInBrowser(webPlatform)}>在浏览器打开</button>
+          <button ref={expandButtonRef} className="button button-primary button-small" type="button"
+            aria-expanded={showExpanded} onClick={() => setExpanded(!showExpanded)}>
+            <Icon name={showExpanded ? 'x' : 'window'} size={14} />{showExpanded ? '收起网页' : '展开网页'}
+          </button>
+        </div>
+        {viewState?.error && <p className="site-error" role="alert"><Icon name="alert" size={14} /><span>{viewState.error}</span></p>}
+        <div ref={stageRef} className="site-stage publisher-stage">
+          <p className="site-stage-hint">{viewState?.loading ? `正在打开${active?.label}…` : `${active?.label}页面正在接管这块区域`}</p>
+        </div>
+      </div>
     </div>
-    <p className="site-privacy">每个平台使用独立登录会话，工作台自动上传成片/衍生封面并填入四平台专属标题与正文（开启防重复上传锁），最后一下「发布」始终交由你手动确认。</p>
   </section>;
 }

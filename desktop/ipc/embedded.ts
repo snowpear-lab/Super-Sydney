@@ -13,7 +13,7 @@ import type { VideoPublisherView } from '../services/video-publisher-view';
  * 每个站点一个 EmbeddedView，按 key 区分；渲染进程只报位置、发操作。
  * 状态不进 state:get：每次导航、标题变化都会变，变化走 embed:changed（带 key）。
  */
-export function registerEmbeddedIpc(ctx: AppContext, siteView: SiteView, xhsView: XhsView, videoPublisherView: VideoPublisherView): { closeAll(): void; dispose(): void } {
+export function registerEmbeddedIpc(ctx: AppContext, siteView: SiteView, xhsView: XhsView, ...videoViews: VideoPublisherView[]): { closeAll(): void; dispose(): void } {
   const views = new Map<EmbeddedSiteKey, EmbeddedView>();
   for (const site of Object.values(EMBEDDED_SITES)) views.set(site.key, new EmbeddedView(ctx, site));
   const view = (key: unknown) => views.get(embeddedSite(key).key) as EmbeddedView;
@@ -24,7 +24,7 @@ export function registerEmbeddedIpc(ctx: AppContext, siteView: SiteView, xhsView
   const globalAutomations = new Map<string, RichdeepAutomation>();
   const stopGlobal = () => { for (const item of globalAutomations.values()) item.stop(); runningTarget = ''; };
   const target = () => resolveAssistantTarget(activeView, siteView.state().visible,
-    view('wechatMp').state().visible || xhsView.state().visible || videoPublisherView.state().visible);
+    view('wechatMp').state().visible || xhsView.state().visible || videoViews.some(item => item.state().visible));
   const getAutomation = (key: string) => {
     let instance = globalAutomations.get(key);
     if (!instance) {
@@ -53,6 +53,7 @@ export function registerEmbeddedIpc(ctx: AppContext, siteView: SiteView, xhsView
   ipcMain.handle('richdeep:assistant:show', () => assistant.show());
   ipcMain.handle('richdeep:assistant:hide', () => assistant.hide());
   ipcMain.handle('richdeep:assistant:toggle', () => assistant.toggle());
+  ipcMain.handle('richdeep:assistant:drag', (_event, phase: 'start' | 'move' | 'end') => assistant.drag(phase));
   ipcMain.handle('assistant:view', (_event, next: unknown) => {
     if (typeof next !== 'string' || !['today', 'review', 'evolve', 'links', 'wewrite', 'video', 'xiaohongshu', 'ops', 'xianyu', 'site16688', 'heroSms', 'site', 'richdeep', 'settings'].includes(next)) throw new Error('未知页面');
     if (next !== activeView) { stopGlobal(); activeView = next; }

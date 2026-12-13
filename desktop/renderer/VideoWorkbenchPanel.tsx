@@ -4,6 +4,7 @@ import {
   resolveVideoBgmStyle,
   type VideoAssetBundle,
   type VideoPlatform,
+  type VideoPlatformConfigView,
   type VideoProgress,
   type VideoProject,
   type VideoQualityReport,
@@ -53,16 +54,19 @@ import {
   type WorkStep
 } from './video/format';
 import { PublisherTab } from './video/PublisherTab';
+import { CollectorTab } from './video/CollectorTab';
+import { PlatformSettings } from './video/PlatformSettings';
 import { CoverStep, DeliverStep, RenderStep } from './video/RenderCoverDeliverSteps';
 import { ScriptStep, StoryboardStep } from './video/StoryboardStep';
 import { VisualsStep } from './video/VisualsStep';
 import { VoiceStep } from './video/VoiceStep';
 
-type VideoTab = 'produce' | 'publish';
+type VideoTab = 'produce' | 'publish' | 'collect';
 
 const VIDEO_TABS: Array<{ value: VideoTab; label: string }> = [
   { value: 'produce', label: '视频制作' },
-  { value: 'publish', label: '上传与多平台分发' }
+  { value: 'publish', label: '上传与多平台分发' },
+  { value: 'collect', label: '数据采集' }
 ];
 
 const TAB_STORAGE_KEY = 'sydney.video.tab';
@@ -71,7 +75,7 @@ const PROJECT_STORAGE_KEY = 'sydney.video.projectId';
 function storedVideoTab(): VideoTab {
   try {
     const saved = localStorage.getItem(TAB_STORAGE_KEY);
-    if (saved === 'produce' || saved === 'publish') return saved;
+    if (saved === 'produce' || saved === 'publish' || saved === 'collect') return saved;
   } catch { /* 默认进入制作页 */ }
   return 'produce';
 }
@@ -136,7 +140,20 @@ export default function VideoWorkbenchPanel({
 
   // 当前选中项目的编辑态
   const [step, setStep] = useState<WorkStep>('brief');
-  const [busy, setBusy] = useState('');
+  const [productionBusy, setBusy] = useState('');
+  const [publisherBusy, setPublisherBusy] = useState(false);
+  const [collectorBusy, setCollectorBusy] = useState(false);
+  const [platforms, setPlatforms] = useState<VideoPlatformConfigView[]>([]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  const managePlatforms = () => {
+    if (collectorBusy || publisherBusy) return notify('请等待当前采集或分发任务结束');
+    setSettingsOpen(true);
+  };
+  const busy = productionBusy || (publisherBusy ? 'publish' : collectorBusy ? 'collect' : '');
+  useEffect(() => {
+    void window.sydney.listVideoPlatforms().then(setPlatforms).catch(error => notify(readableError(error)));
+  }, [notify]);
   const [draftProjectId, setDraftProjectId] = useState<number | null>(null);
   const [draft, setDraft] = useState<Partial<ProjectDraftFields>>({});
   const [optionsDraft, setOptionsDraft] = useState<VideoRenderOptions>({ ...VIDEO_RENDER_DEFAULTS });
@@ -319,7 +336,7 @@ export default function VideoWorkbenchPanel({
   };
 
   const switchProject = (targetId: number) => {
-    if (targetId === selectedId) return;
+    if (targetId === selectedId || publisherBusy || collectorBusy) return;
     if (dirty && !window.confirm('当前视频有未保存的修改，切换项目后这些修改会丢失。继续？')) return;
     const target = projects.find(item => item.id === targetId);
     setSelectedId(targetId);
@@ -620,7 +637,7 @@ export default function VideoWorkbenchPanel({
         <div>
           <p className="eyebrow">内容工作区</p>
           <h1>视频工作台</h1>
-          <p>支持脚本制作成片，也支持直接上传本地视频、封面与中性文案，AI 自动按各平台调性写好文案并一键分发（只填草稿、人工确认最终发布）。</p>
+          <p>跨平台搜索并采集视频与文案，制作成片或直接上传本地视频。分发只填草稿，最终发布由你确认。</p>
         </div>
         <div className="video-header-summary">
           <span>共 <strong>{projects.length}</strong> 个视频项目</span>
@@ -641,7 +658,7 @@ export default function VideoWorkbenchPanel({
           items={VIDEO_TABS.map(item => ({
             value: item.value,
             label: item.label,
-            count: item.value === 'produce' ? projects.length : readyVideosCount || undefined
+            count: item.value === 'produce' ? projects.length : item.value === 'publish' ? readyVideosCount || undefined : undefined
           }))}
         />
       </nav>
@@ -1109,7 +1126,7 @@ export default function VideoWorkbenchPanel({
                 <select
                   className="input"
                   value={selected?.id ?? ''}
-                  disabled={!projects.length}
+                  disabled={!projects.length || publisherBusy || collectorBusy}
                   onChange={event => switchProject(Number(event.target.value))}
                 >
                   {!projects.length && <option value="">暂无视频项目</option>}
@@ -1155,13 +1172,25 @@ export default function VideoWorkbenchPanel({
 
             <PublisherTab
               project={selected}
-              overlay={overlay || activeTab !== 'publish'}
+              platforms={platforms}
+              managePlatforms={managePlatforms}
+              overlay={overlay || settingsOpen || activeTab !== 'publish'}
               notify={notify}
               onProjectUpserted={upsertProjectInState}
+              onBusyChange={setPublisherBusy}
             />
           </div>
         </KeepAlive>
       )}
+      {visitedTabs.includes('collect') && <KeepAlive show={activeTab === 'collect'}>
+        <CollectorTab platforms={platforms} managePlatforms={managePlatforms}
+          overlay={overlay || settingsOpen || activeTab !== 'collect'} notify={notify} onBusyChange={setCollectorBusy} />
+      </KeepAlive>}
+      {settingsOpen && <PlatformSettings platforms={platforms} onClose={closeSettings}
+        onChange={(next, id) => setPlatforms(current => {
+          if (!next) return current.filter(item => item.id !== id);
+          return current.some(item => item.id === id) ? current.map(item => item.id === id ? next : item) : [...current, next];
+        })} />}
     </section>
   );
 }

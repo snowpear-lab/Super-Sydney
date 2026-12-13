@@ -300,7 +300,8 @@ export type ArticleStatsImportResult = { file: string; added: number; updated: n
  */
 export type VideoPlatform = 'douyin' | 'shipinhao' | 'xiaohongshu' | 'bilibili' | 'general';
 export type VideoPublishPlatform = Exclude<VideoPlatform, 'general'>;
-export type VideoPublishMode = 'draft' | 'draft-force' | 'publish';
+export type VideoPlatformId = string;
+export type VideoPublishMode = 'draft' | 'draft-force' | 'draft-update' | 'draft-reupload';
 export const VIDEO_PUBLISH_PLATFORMS: ReadonlyArray<{ value: VideoPublishPlatform; label: string }> = [
   { value: 'douyin', label: '抖音' },
   { value: 'shipinhao', label: '微信视频号' },
@@ -333,7 +334,7 @@ export type VideoPublishResult = {
   items: VideoPublishResultItem[];
 };
 export type VideoPublisherViewState = {
-  platform: VideoPublishPlatform;
+  platform: VideoPlatformId;
   url: string;
   title: string;
   loading: boolean;
@@ -341,6 +342,45 @@ export type VideoPublisherViewState = {
   visible: boolean;
   error: string;
 };
+export type VideoPlatformConfigView = {
+  id: VideoPlatformId;
+  label: string;
+  home: string;
+  creator: string;
+  upload: string;
+  searchUrlTemplate: string;
+  hosts: string[];
+  builtin: boolean;
+};
+export type VideoPlatformConfigInput = {
+  id?: string;
+  label: string;
+  home: string;
+  creator?: string;
+  upload?: string;
+  searchUrlTemplate?: string;
+  hosts?: string[];
+};
+export type VideoCollectionAnchor = {
+  id: string;
+  platform: VideoPlatformId;
+  platformLabel: string;
+  title: string;
+  description: string;
+  url: string;
+  author: string;
+  metrics: string;
+};
+export type VideoCollectionItem = VideoCollectionAnchor & {
+  collectedAt: string;
+  copyText: string;
+  videoPath: string;
+  status: 'collected' | 'video-unavailable' | 'failed';
+  error: string;
+};
+export type VideoCollectionViewState = VideoPublisherViewState;
+export type VideoCollectionProgress = { index: number; total: number; title: string };
+export type VideoCollectionBatch = { anchors: VideoCollectionAnchor[]; warnings: string[] };
 export type VideoCoverRatio = '9:16' | '3:4' | '4:3' | '16:9';
 export const COVER_RATIO_SPECS: Record<VideoCoverRatio, { width: number; height: number; label: string; fileSlug: string }> = {
   '9:16': { width: 1080, height: 1920, label: '9:16 竖屏全画幅', fileSlug: 'cover-9x16.jpg' },
@@ -1186,8 +1226,16 @@ export type OpsPlatformTask = {
   detail: string;
   postUrl: string;
   filledTitle: string;
+  draft?: VideoDraftSnapshot;
   platformSchedule: string;
   updatedAt: string;
+};
+
+export type VideoDraftSnapshot = {
+  url: string;
+  bodyHash: string;
+  videoFingerprint: string;
+  coverFingerprint: string;
 };
 
 export type OpsEpisodeWithTasks = OpsEpisode & {
@@ -1500,13 +1548,29 @@ export interface SydneyApi {
   chooseVideoBgm(id: number): Promise<VideoProject | null>;
   chooseVideoSoundEffect(id: number): Promise<string | null>;
   inspectVideoQuality(id: number): Promise<VideoQualityReport>;
-  getVideoPublisherView(platform: VideoPublishPlatform): Promise<VideoPublisherViewState>;
-  openVideoPublisherView(platform: VideoPublishPlatform): Promise<VideoPublisherViewState>;
+  listVideoPlatforms(): Promise<VideoPlatformConfigView[]>;
+  saveVideoPlatform(input: VideoPlatformConfigInput): Promise<VideoPlatformConfigView>;
+  removeVideoPlatform(platform: string): Promise<void>;
+  getVideoCollectionView(platform: string): Promise<VideoCollectionViewState>;
+  openVideoCollectionView(platform: string): Promise<VideoCollectionViewState>;
+  closeVideoCollectionView(): Promise<void>;
+  setVideoCollectionViewBounds(bounds: SiteViewBounds | null): Promise<void>;
+  videoCollectionViewGo(platform: string, action: 'home' | 'back' | 'reload'): Promise<VideoCollectionViewState>;
+  openVideoCollectionSource(platform: string, url: string): Promise<VideoCollectionViewState>;
+  searchVideoPlatforms(platforms: string[], query: string): Promise<void>;
+  anchorVideoPages(platforms: string[]): Promise<VideoCollectionBatch>;
+  collectVideoSelection(ids: string[]): Promise<VideoCollectionItem[]>;
+  listVideoCollection(): Promise<VideoCollectionItem[]>;
+  revealCollectedVideo(id: string): Promise<void>;
+  onVideoCollectionViewChanged(callback: (platform: string) => void): () => void;
+  onVideoCollectionProgress(callback: (progress: VideoCollectionProgress) => void): () => void;
+  getVideoPublisherView(platform: VideoPlatformId): Promise<VideoPublisherViewState>;
+  openVideoPublisherView(platform: VideoPlatformId): Promise<VideoPublisherViewState>;
   closeVideoPublisherView(): Promise<void>;
   setVideoPublisherViewBounds(bounds: SiteViewBounds | null): Promise<void>;
-  navigateVideoPublisherView(platform: VideoPublishPlatform, target: { kind: 'home' | 'creator' | 'upload' | 'url'; value?: string }): Promise<VideoPublisherViewState>;
-  videoPublisherViewGo(platform: VideoPublishPlatform, action: 'back' | 'reload'): Promise<VideoPublisherViewState>;
-  openVideoPublisherInBrowser(platform: VideoPublishPlatform): Promise<void>;
+  navigateVideoPublisherView(platform: VideoPlatformId, target: { kind: 'home' | 'creator' | 'upload' | 'url'; value?: string }): Promise<VideoPublisherViewState>;
+  videoPublisherViewGo(platform: VideoPlatformId, action: 'back' | 'reload'): Promise<VideoPublisherViewState>;
+  openVideoPublisherInBrowser(platform: VideoPlatformId): Promise<void>;
   publishVideoToPlatforms(id: number, platforms: VideoPublishPlatform[], mode: VideoPublishMode): Promise<VideoPublishResult>;
   getVideoPublishPack(id: number): Promise<VideoPublishPackView>;
   saveVideoPublishPack(id: number, patch: VideoPublishPackPatch): Promise<VideoPublishPackView>;
@@ -1527,7 +1591,7 @@ export interface SydneyApi {
   deleteVideoTtsKey(): Promise<VideoTtsStatus>;
   /** 订阅配音 / 配图 / 渲染的进度；返回取消订阅函数。 */
   onVideoProgress(callback: (progress: VideoProgress) => void): () => void;
-  onVideoPublisherViewChanged(callback: (platform: VideoPublishPlatform) => void): () => void;
+  onVideoPublisherViewChanged(callback: (platform: VideoPlatformId) => void): () => void;
   onVideoPublishProgress(callback: (progress: VideoPublishProgress) => void): () => void;
   runVideoWorkflow(id: number): Promise<VideoSkillRunResult>;
   listXhsAccounts(): Promise<XhsAccount[]>;
@@ -1675,6 +1739,7 @@ export interface SydneyApi {
   showRichdeepAssistant(): Promise<void>;
   hideRichdeepAssistant(): Promise<void>;
   toggleRichdeepAssistant(): Promise<boolean>;
+  dragRichdeepAssistant(phase: 'start' | 'move' | 'end'): Promise<void>;
   setAssistantView(view: string): Promise<void>;
   getAssistantContext(): Promise<string>;
   assistantStep(task: string, history: string[]): Promise<{ done: boolean; message: string }>;

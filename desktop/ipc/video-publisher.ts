@@ -32,11 +32,13 @@ import {
   findOpsEpisodeBySource,
   getOpsEpisodeWithTasks,
   getOpsPlatformTask,
+  getOpsPlatformTasks,
   isOpsStateLocked,
   setOpsPlatformTask,
   upsertOpsEpisode
 } from '../services/ops-store';
 import { ALL_COVER_RATIOS, COVER_RATIO_SPECS, generateCoverVariants } from '../services/video-cover-variants';
+import { draftAction, draftBodyHash, draftEditorUrl, draftPlan } from '../services/video-draft';
 import {
   DIRECT_COPY_EXTENSIONS,
   DIRECT_COVER_EXTENSIONS,
@@ -58,7 +60,7 @@ import {
   validateVideoPublishPack
 } from '../services/video-publish-validate';
 import { inspectMp4Faststart } from '../services/mp4-faststart';
-import { VideoPublisherView } from '../services/video-publisher-view';
+import type { VideoPublisherView } from '../services/video-publisher-view';
 import { probeVideo, resolveFfmpeg, runFfmpeg } from '../services/video-render';
 import { skillInputFingerprint } from '../services/video-skill-inputs';
 import { createVideoProject, getVideoProject, updateVideoProject } from '../services/video-store';
@@ -122,15 +124,15 @@ export function registerVideoPublisherIpc(ctx: AppContext, view: VideoPublisherV
   const { db } = ctx;
   let running = false;
 
-  ipcMain.handle('video-publish:view:state', (_event, platform: VideoPublishPlatform): VideoPublisherViewState => view.state(platform));
-  ipcMain.handle('video-publish:view:open', (_event, platform: VideoPublishPlatform): VideoPublisherViewState => view.show(platform));
+  ipcMain.handle('video-publish:view:state', (_event, platform: string): VideoPublisherViewState => view.state(platform));
+  ipcMain.handle('video-publish:view:open', (_event, platform: string): VideoPublisherViewState => view.show(platform));
   ipcMain.handle('video-publish:view:close', () => view.close());
   ipcMain.handle('video-publish:view:bounds', (_event, bounds: SiteViewBounds | null) => view.setBounds(bounds));
-  ipcMain.handle('video-publish:view:navigate', (_event, platform: VideoPublishPlatform, target: { kind?: unknown; value?: unknown }) =>
+  ipcMain.handle('video-publish:view:navigate', (_event, platform: string, target: { kind?: unknown; value?: unknown }) =>
     view.navigate(platform, target));
-  ipcMain.handle('video-publish:view:go', (_event, platform: VideoPublishPlatform, action: 'back' | 'reload') =>
+  ipcMain.handle('video-publish:view:go', (_event, platform: string, action: 'back' | 'reload') =>
     view.go(platform, action === 'back' ? 'back' : 'reload'));
-  ipcMain.handle('video-publish:view:external', (_event, platform: VideoPublishPlatform) => view.openExternal(platform));
+  ipcMain.handle('video-publish:view:external', (_event, platform: string) => view.openExternal(platform));
 
   ipcMain.handle('video-publish:pack:get', (_event, id: number): VideoPublishPackView => buildPackView(ctx, id));
 
@@ -320,25 +322,31 @@ export function registerVideoPublisherIpc(ctx: AppContext, view: VideoPublisherV
   ): Promise<VideoPublishResult> => {
     if (running) throw new Error('已有一次多平台发布正在进行，请等它结束');
     const platforms = normalizePlatforms(rawPlatforms);
-    const force = rawMode === 'draft-force';
-    const mode: VideoPublishMode = 'draft';
+    if (!['draft', 'draft-force', 'draft-update', 'draft-reupload'].includes(rawMode)) throw new Error('不支持的草稿操作');
+    const singleDraft = rawMode === 'draft-update' || rawMode === 'draft-reupload';
+    if (singleDraft && platforms.length !== 1) throw new Error('请选择一个平台操作原草稿');
     const project = getVideoProject(db, Number(id));
     const video = project.assets.video;
-    if (!video || !isRenderFresh(project) || !fs.existsSync(video.path)) {
-      throw new Error(project.options.workflow === 'direct-upload'
-        ? '请先上传本地视频文件，再开始多平台分发'
-        : '当前视频还没有有效成片，请先完成渲染后再发布');
-    }
-
     let pack = getVideoPublishPack(db, project);
     const activePlatforms = platforms.filter(platform => !pack.copies[platform]?.skip);
     if (!activePlatforms.length) {
       throw new Error('所选平台在发布包中均被标为「跳过」，请至少启用一个平台');
     }
 
+    const existing = findOpsEpisodeBySource(db, 'video', project.id);
+    const plan = draftPlan(activePlatforms, rawMode, existing ? getOpsPlatformTasks(db, existing.id) : []);
+    if (singleDraft && !plan.targets.length) throw new Error('该平台已不处于草稿状态，请刷新后重试');
+    const videoPath = video?.path ?? '';
+    const hasVideo = Boolean(videoPath && fs.existsSync(videoPath));
+    if (plan.needsUpload && (!hasVideo || !isRenderFresh(project))) {
+      throw new Error(project.options.workflow === 'direct-upload'
+        ? '请先上传本地视频文件，再开始多平台分发'
+        : '当前视频还没有有效成片，请先完成渲染后再发布');
+    }
+    const videoFingerprint = hasVideo && plan.targets.length ? skillInputFingerprint(videoPath) : '';
     const validation = validateVideoPublishPack(pack, {
-      faststart: inspectMp4Faststart(video.path),
-      targetPlatforms: activePlatforms
+      faststart: plan.needsUpload ? inspectMp4Faststart(videoPath) : null,
+      targetPlatforms: plan.targets
     });
     if (!validation.ok) {
       const firstErrors = validation.issues
@@ -366,7 +374,7 @@ export function registerVideoPublisherIpc(ctx: AppContext, view: VideoPublisherV
 
     try {
       if (project.coverPath.trim() && fs.existsSync(project.coverPath)) {
-        const missingRatios = [...new Set(activePlatforms.map(p => pack.copies[p].coverRatio))]
+        const missingRatios = [...new Set(plan.targets.map(platform => pack.copies[platform].coverRatio))]
           .filter(ratio => !pack.variants[ratio] || !fs.existsSync(pack.variants[ratio]!));
         if (missingRatios.length) {
           try {
@@ -393,9 +401,12 @@ export function registerVideoPublisherIpc(ctx: AppContext, view: VideoPublisherV
         const fullBody = composePlatformBody(copy);
         const existingTask = getOpsPlatformTask(db, episode.id, platform);
 
-        if (!force && isOpsStateLocked(existingTask?.state)) {
+        const action = plan.actions.get(platform);
+        if (action === 'skip' || action !== draftAction(rawMode, existingTask?.state)) {
           const lockedStatus: VideoPublishItemStatus = existingTask?.state === 'published' ? 'published' : 'draft';
-          const msg = `防重保护：该平台已处于「${existingTask?.state === 'published' ? '已发布' : '已填草稿/定时'}」，已跳过重复上传（勾选强制重填可覆盖）`;
+          const msg = existingTask?.state === 'draft'
+            ? '已跳过原草稿。如需修改，请点「更新此草稿」或勾选「覆盖已填草稿」'
+            : '平台任务已定时、已发布或状态已变化，已跳过';
           const item: VideoPublishResultItem = {
             jobId,
             projectId: project.id,
@@ -404,7 +415,7 @@ export function registerVideoPublisherIpc(ctx: AppContext, view: VideoPublisherV
             message: msg,
             title: existingTask?.filledTitle || copy.title,
             bodyChars: Array.from(fullBody).length,
-            videoPath: video.path,
+            videoPath,
             url: existingTask?.postUrl || view.state(platform).url,
             locked: true,
             at: new Date().toISOString()
@@ -423,12 +434,23 @@ export function registerVideoPublisherIpc(ctx: AppContext, view: VideoPublisherV
 
         emit(platform, 'pending', '等待开始');
         try {
-          const result = await view.fillAndPublish(
+          const previous = action === 'update' ? existingTask : undefined;
+          if (action === 'update' && !previous) throw new Error('找不到原草稿记录，已取消更新');
+          if (previous?.draft?.videoFingerprint && videoFingerprint && previous.draft.videoFingerprint !== videoFingerprint) {
+            throw new Error('成片已更换，原草稿的视频不会被替换。如需分发新视频，请选择「重新上传视频」');
+          }
+          const coverFingerprint = coverPath ? skillInputFingerprint(coverPath) : '';
+          const result = await view.fillDraft(
             platform,
-            { title: copy.title, body: fullBody, videoPath: video.path, coverPath },
-            mode,
+            {
+              projectId: project.id, title: copy.title, body: fullBody, videoPath,
+              coverPath: coverFingerprint !== previous?.draft?.coverFingerprint ? coverPath : undefined,
+              previous: previous ?? undefined
+            },
             (status, message) => emit(platform, status, message)
           );
+          const latest = getOpsPlatformTask(db, episode.id, platform);
+          if (!latest || latest.state !== existingTask?.state) throw new Error('平台任务状态已变化，请在页面核对草稿');
           const item: VideoPublishResultItem = {
             jobId,
             projectId: project.id,
@@ -442,12 +464,18 @@ export function registerVideoPublisherIpc(ctx: AppContext, view: VideoPublisherV
             coverUploaded: result.coverUploaded,
             at: new Date().toISOString()
           };
-          items.push(item);
           setOpsPlatformTask(db, episode.id, platform, 'draft', {
             filledTitle: result.title,
-            detail: result.message
+            detail: result.message,
+            draft: {
+              url: draftEditorUrl(result.url, view.config(platform).upload) || previous?.draft?.url || '',
+              bodyHash: draftBodyHash(fullBody),
+              videoFingerprint: videoFingerprint || previous?.draft?.videoFingerprint || '',
+              coverFingerprint: result.coverUploaded ? coverFingerprint : previous?.draft?.coverFingerprint ?? ''
+            }
           });
-          appendOpsLog(db, episode.id, platform, '填入草稿', result.message);
+          items.push(item);
+          appendOpsLog(db, episode.id, platform, previous ? '更新草稿' : '填入草稿', result.message);
           emit(platform, result.status, result.message);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -461,15 +489,18 @@ export function registerVideoPublisherIpc(ctx: AppContext, view: VideoPublisherV
             message,
             title: copy.title,
             bodyChars: Array.from(fullBody).length,
-            videoPath: video.path,
+            videoPath,
             url: view.state(platform).url,
             at: new Date().toISOString()
           };
           items.push(item);
-          setOpsPlatformTask(db, episode.id, platform, isLoginIssue ? 'not_logged_in' : 'failed', {
-            filledTitle: copy.title,
-            detail: message
-          });
+          const latest = getOpsPlatformTask(db, episode.id, platform);
+          if (latest && !isOpsStateLocked(latest.state) && latest.state === existingTask?.state) {
+            setOpsPlatformTask(db, episode.id, platform, isLoginIssue ? 'not_logged_in' : 'failed', {
+              filledTitle: copy.title,
+              detail: message
+            });
+          }
           appendOpsLog(db, episode.id, platform, '草稿失败', message);
           emit(platform, 'failed', message);
         }

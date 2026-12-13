@@ -83,6 +83,29 @@ test('平台任务状态转换、防重锁判定与线上链接保留', () => {
   assert.equal(listOpsEpisodesWithTasks(db).length, 0);
 });
 
+test('旧草稿任务升级后保留原标题，快照随草稿更新且离开草稿状态时清除', () => {
+  const db = database();
+  const episode = upsertOpsEpisode(db, { title: '草稿测试', sourceType: 'video', sourceId: 11 });
+  setOpsPlatformTask(db, episode.id, 'douyin', 'draft', { filledTitle: '原稿' });
+  db.exec('ALTER TABLE ops_platform_tasks DROP COLUMN draft_json');
+  migrateOpsTables(db);
+  migrateOpsTables(db);
+  const read = () => getOpsPlatformTask(db, episode.id, 'douyin')!;
+  assert.equal(read().filledTitle, '原稿');
+  assert.equal(read().draft, undefined);
+  const draft = { url: '', bodyHash: 'old', videoFingerprint: 'video', coverFingerprint: 'cover' };
+  setOpsPlatformTask(db, episode.id, 'douyin', 'draft', { draft });
+  setOpsPlatformTask(db, episode.id, 'douyin', 'draft', { detail: '待核对' });
+  assert.deepEqual(read().draft, draft);
+  setOpsPlatformTask(db, episode.id, 'douyin', 'draft', { filledTitle: '新稿', draft: { ...draft, bodyHash: 'new' } });
+  assert.equal(read().draft?.bodyHash, 'new');
+  assert.equal(read().filledTitle, '新稿');
+  setOpsPlatformTask(db, episode.id, 'douyin', 'published');
+  assert.equal(read().draft, undefined);
+  assert.equal(read().filledTitle, '新稿');
+  db.close();
+});
+
 test('saveOpsFollowers 优先保留实测 live 记录，并支持按每日净增倒推历史总数', () => {
   const db = database();
   saveOpsFollowers(db, 'bilibili', { total: 1000, todayNet: 10 }, '2026-11-16');

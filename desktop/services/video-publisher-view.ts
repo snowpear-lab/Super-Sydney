@@ -3,110 +3,34 @@ import path from 'node:path';
 import { session, WebContentsView, type BrowserWindow, type WebContents } from 'electron';
 import type { AppContext } from '../app-context';
 import type {
+  OpsPlatformTask,
   SiteViewBounds,
   VideoPublishItemStatus,
-  VideoPublishMode,
-  VideoPublishPlatform,
+  VideoPlatformId,
   VideoPublisherViewState
 } from '../shared';
 import { openUrl } from './browser';
 import { keepLoginAcrossRestarts } from './session-cookies';
 import { clampSiteBounds } from './site-config';
+import { checkDraftIdentity, draftBodyHash, draftEditorUrl, isDraftEditor, matchesDraft, type DraftFields } from './video-draft';
 import { listXhsAccounts } from './xhs-store';
 import { xhsPartitionName } from './xhs-view';
-
-type VideoPublisherConfig = {
-  platform: VideoPublishPlatform;
-  label: string;
-  partition: string;
-  home: string;
-  creator: string;
-  upload: string;
-  hosts: string[];
-  titleSelectors: string[];
-  bodySelectors: string[];
-  fileSelectors: string[];
-  prepareUploadScript?: string;
-  publishLabels: string[];
-  confirmLabels: string[];
-};
-
-export const VIDEO_PUBLISHER_CONFIGS: Record<VideoPublishPlatform, VideoPublisherConfig> = {
-  douyin: {
-    platform: 'douyin',
-    label: '抖音',
-    // 沿用上一版抖音发布窗口的分区，升级后不用重新扫码。
-    partition: 'persist:sydney-douyin',
-    home: 'https://www.douyin.com/',
-    creator: 'https://creator.douyin.com/',
-    upload: 'https://creator.douyin.com/creator-micro/content/upload',
-    hosts: ['douyin.com', 'douyincdn.com', 'byteimg.com'],
-    titleSelectors: ['input[placeholder*="作品标题"]', 'input[placeholder*="标题"]'],
-    bodySelectors: ['[contenteditable="true"]', 'textarea[placeholder*="描述"]', 'textarea'],
-    fileSelectors: ['input[type="file"][accept*="video"]', 'input[type="file"][accept*=".mp4"]', 'input[type="file"]'],
-    publishLabels: ['发布', '立即发布'],
-    confirmLabels: ['确认发布', '确定发布']
-  },
-  shipinhao: {
-    platform: 'shipinhao',
-    label: '微信视频号',
-    partition: 'persist:sydney-video-publish-shipinhao',
-    home: 'https://channels.weixin.qq.com/',
-    creator: 'https://channels.weixin.qq.com/platform',
-    upload: 'https://channels.weixin.qq.com/platform/post/create',
-    hosts: ['weixin.qq.com', 'wechat.com', 'qpic.cn'],
-    titleSelectors: ['input[placeholder*="标题"]', 'input[placeholder*="作品名称"]'],
-    bodySelectors: ['textarea[placeholder*="描述"]', '[contenteditable="true"]', 'textarea'],
-    fileSelectors: ['input[type="file"][accept*="video"]', 'input[type="file"][accept*=".mp4"]', 'input[type="file"]'],
-    prepareUploadScript: clickVisibleTextScript(['上传视频']),
-    publishLabels: ['发表', '发布', '立即发表'],
-    confirmLabels: ['确认发表', '确认发布', '确定发表']
-  },
-  xiaohongshu: {
-    platform: 'xiaohongshu',
-    label: '小红书',
-    partition: 'persist:sydney-video-publish-xiaohongshu',
-    home: 'https://www.xiaohongshu.com/explore',
-    creator: 'https://creator.xiaohongshu.com/',
-    upload: 'https://creator.xiaohongshu.com/publish/publish?source=official',
-    hosts: ['xiaohongshu.com'],
-    titleSelectors: ['input[placeholder*="填写标题"]', 'input[placeholder*="标题"]'],
-    bodySelectors: ['.tiptap.ProseMirror[contenteditable="true"]', '.ProseMirror[contenteditable="true"]', '[contenteditable="true"]', 'textarea'],
-    fileSelectors: ['input[type="file"][accept*="video"]', 'input[type="file"][accept*=".mp4"]', 'input[type="file"]'],
-    prepareUploadScript: clickVisibleTextScript(['上传视频']),
-    publishLabels: ['发布', '立即发布'],
-    confirmLabels: ['确认发布', '确定发布']
-  },
-  bilibili: {
-    platform: 'bilibili',
-    label: 'B 站',
-    partition: 'persist:sydney-video-publish-bilibili',
-    home: 'https://www.bilibili.com/',
-    creator: 'https://member.bilibili.com/platform/home',
-    upload: 'https://member.bilibili.com/platform/upload/video/frame',
-    hosts: ['bilibili.com', 'bilivideo.com', 'hdslb.com'],
-    titleSelectors: ['input[placeholder*="标题"]', '.video-title input', 'input.input-val'],
-    bodySelectors: ['textarea[placeholder*="简介"]', 'textarea[placeholder*="描述"]', '.ql-editor[contenteditable="true"]', '[contenteditable="true"]', 'textarea'],
-    fileSelectors: ['input[type="file"][accept*="video"]', 'input[type="file"][accept*=".mp4"]', 'input[type="file"]'],
-    publishLabels: ['立即投稿', '投稿', '发布'],
-    confirmLabels: ['确认投稿', '确定投稿', '确认发布']
-  }
-};
+import { isPlatformUrl, platformSearchUrl, type VideoPublisherConfig, VideoPlatformRegistry } from './video-platforms';
 
 const PAGE_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 240_000;
-const PUBLISH_BUTTON_TIMEOUT_MS = 180_000;
-const PUBLISH_RESULT_TIMEOUT_MS = 75_000;
 
 type PlatformView = {
   view: WebContentsView;
   loading: boolean;
   error: string;
   started: boolean;
+  navigation: number;
+  draftOwner?: number;
 };
 
 export type VideoPublisherPageResult = {
-  status: Extract<VideoPublishItemStatus, 'draft' | 'published' | 'needs-review'>;
+  status: 'draft';
   title: string;
   bodyChars: number;
   videoPath: string;
@@ -123,16 +47,60 @@ export type VideoPublisherPageResult = {
  * 已渲染的页面控件；不读取账号密码，也不调用站点内部接口。
  */
 export class VideoPublisherView {
-  private views = new Map<VideoPublishPlatform, PlatformView>();
-  private currentPlatform: VideoPublishPlatform = 'douyin';
+  private views = new Map<VideoPlatformId, PlatformView>();
+  private currentPlatform: VideoPlatformId = 'douyin';
   private bounds: SiteViewBounds | null = null;
   private wanted = false;
-  private attachedPlatform: VideoPublishPlatform | null = null;
+  private attachedPlatform: VideoPlatformId | null = null;
+  private filling = false;
 
-  constructor(private readonly ctx: AppContext) {}
+  constructor(
+    private readonly ctx: AppContext,
+    private readonly registry: VideoPlatformRegistry,
+    private readonly scope: 'video-publish' | 'video-collect' = 'video-publish'
+  ) {}
+
+  config(platform: string): VideoPublisherConfig {
+    return this.registry.get(platform);
+  }
+
+  resetPlatform(platform: string): void {
+    const current = this.views.get(platform);
+    if (current) {
+      if (this.attachedPlatform === platform) this.detach(current.view);
+      this.views.delete(platform);
+      current.navigation++;
+      if (!current.view.webContents.isDestroyed()) current.view.webContents.close();
+    }
+    this.ctx.lastPages.forget(`${this.scope}:${platform}`);
+    if (this.currentPlatform === platform) {
+      this.wanted = false;
+      this.currentPlatform = 'douyin';
+    }
+  }
+
+  search(platform: string, query: string): void {
+    const url = platformSearchUrl(this.config(platform), query);
+    const current = this.ensureView(platform);
+    if (this.attachedPlatform !== platform) {
+      current.view.setBounds(this.bounds ?? { x: 0, y: 0, width: 1280, height: 800 });
+    }
+    void this.load(current, url);
+  }
+
+  async readPage<T>(platform: string, script: string): Promise<{ url: string; data: T }> {
+    const config = this.config(platform);
+    const contents = this.liveContents(platform);
+    if (!contents || this.views.get(platform)?.loading) throw new Error('请等网页载入完成再锚定');
+    const url = contents.getURL();
+    if (!isPlatformUrl(config, url)) throw new Error('请先打开平台网页');
+    const data = await contents.executeJavaScript(script) as T;
+    if (url !== contents.getURL()) throw new Error('页面已切换，请重新锚定');
+    return { url, data };
+  }
 
   state(platform: unknown = this.currentPlatform): VideoPublisherViewState {
-    const key = requirePlatform(platform);
+    const key = this.requirePlatform(platform);
     const current = this.views.get(key);
     const contents = this.liveContents(key);
     return {
@@ -147,11 +115,11 @@ export class VideoPublisherView {
   }
 
   show(platform: unknown): VideoPublisherViewState {
-    const key = requirePlatform(platform);
-    this.currentPlatform = key;
+    const key = this.requirePlatform(platform);
+    if (!this.filling) this.currentPlatform = key;
     this.wanted = true;
     this.sync();
-    return this.state(key);
+    return this.state();
   }
 
   close(): void {
@@ -170,14 +138,15 @@ export class VideoPublisherView {
   }
 
   navigate(platform: unknown, target: { kind?: unknown; value?: unknown }): VideoPublisherViewState {
+    if (this.filling) throw new Error('请等待当前草稿填写完成');
     const key = this.requireCurrent(platform);
-    const config = VIDEO_PUBLISHER_CONFIGS[key];
+    const config = this.config(key);
     let url = config.home;
     if (target.kind === 'creator') url = config.creator;
     else if (target.kind === 'upload') url = config.upload;
     else if (target.kind === 'url') {
       url = String(target.value ?? '').trim();
-      if (!isPublisherUrl(config, url)) throw new Error(`只能在${config.label}窗口里打开该平台的页面`);
+      if (!isPlatformUrl(config, url)) throw new Error(`只能在${config.label}窗口里打开该平台的页面`);
     }
     const current = this.ensureView(key);
     current.error = '';
@@ -186,6 +155,7 @@ export class VideoPublisherView {
   }
 
   go(platform: unknown, action: 'back' | 'reload'): VideoPublisherViewState {
+    if (this.filling) throw new Error('请等待当前草稿填写完成');
     const key = this.requireCurrent(platform);
     const contents = this.liveContents(key);
     if (contents) {
@@ -197,125 +167,100 @@ export class VideoPublisherView {
 
   openExternal(platform: unknown): void {
     const key = this.requireCurrent(platform);
-    const target = this.liveContents(key)?.getURL() || VIDEO_PUBLISHER_CONFIGS[key].creator;
+    const target = this.liveContents(key)?.getURL() || this.config(key).creator;
     void openUrl(target);
   }
 
-  /**
-   * 上传成片并填入平台发布页。mode=publish 时会等待按钮可用并点击，
-   * 随后读取页面成功 / 失败提示；没有明确成功时返回 needs-review，留给用户检查。
-   */
-  async fillAndPublish(
+  async fillDraft(
     platform: unknown,
-    input: { title: string; body: string; videoPath: string; coverPath?: string },
-    mode: VideoPublishMode,
-    report: (status: Extract<VideoPublishItemStatus, 'uploading' | 'filling' | 'publishing'>, message: string) => void
+    input: DraftFields & { projectId: number; videoPath: string; coverPath?: string; previous?: OpsPlatformTask },
+    report: (status: Extract<VideoPublishItemStatus, 'uploading' | 'filling'>, message: string) => void
   ): Promise<VideoPublisherPageResult> {
-    const key = requirePlatform(platform);
-    const config = VIDEO_PUBLISHER_CONFIGS[key];
-    const videoPath = path.resolve(input.videoPath);
-    if (!fs.existsSync(videoPath) || !fs.statSync(videoPath).isFile()) throw new Error('成片文件不存在，请先重新渲染视频');
-
-    this.currentPlatform = key;
-    this.wanted = true;
-    this.sync();
+    if (this.filling) throw new Error('请等待当前草稿填写完成');
+    const key = this.requirePlatform(platform);
+    const config = this.config(key);
+    if (!config.builtin || this.scope !== 'video-publish') throw new Error('该平台仅支持手动填写草稿');
     const current = this.ensureView(key);
     const contents = current.view.webContents;
-    current.error = '';
-    current.started = true;
-
-    report('uploading', `正在打开${config.label}发布页…`);
+    const previous = input.previous;
+    const editorUrl = draftEditorUrl(previous?.draft?.url ?? '', config.upload);
+    this.filling = true;
     try {
-      await contents.loadURL(config.upload);
-    } catch (error) {
-      if (!isAborted(error)) throw error;
-    }
-    this.assertCurrent(key);
-    await wait(600);
-    if (config.prepareUploadScript) {
-      try { await contents.executeJavaScript(config.prepareUploadScript, true); } catch { /* 页面可能已经在上传视频 tab */ }
-      await wait(500);
-    }
-    await this.waitForScript(contents, UPLOAD_READY_SCRIPT, PAGE_TIMEOUT_MS,
-      `${config.label}上传页没有出现视频上传控件，请先在窗口里完成登录`);
-    report('uploading', `已选择成片，正在上传到${config.label}…`);
-    await this.setFileInput(contents, videoPath, config.fileSelectors);
-    await this.waitForScript(contents, formReadyScript(config), UPLOAD_TIMEOUT_MS,
-      `${config.label}没有在视频上传后出现标题和描述编辑区，请检查视频是否上传成功`);
-    this.assertCurrent(key);
+      this.currentPlatform = key;
+      current.error = '';
+      if (!previous || editorUrl) current.started = true;
+      this.sync();
+      const readFields = async (): Promise<DraftFields | null> =>
+        contents.executeJavaScript(readFieldsScript(config), true);
+      if (previous) {
+        report('filling', `正在核对${config.label}原草稿…`);
+        const hint = `请在下方${config.label}窗口打开原草稿「${previous.filledTitle}」，核对后点「更新此草稿」`;
+        let fields = isDraftEditor(contents.getURL(), config.upload) ? await readFields() : null;
+        if (!fields && editorUrl && !current.draftOwner) {
+          if (draftEditorUrl(contents.getURL(), config.upload) !== editorUrl) await this.load(current, editorUrl, true);
+          await this.waitForScript(contents, formReadyScript(config), PAGE_TIMEOUT_MS, hint);
+          fields = await readFields();
+        }
+        if (!checkDraftIdentity(fields, previous, {
+          projectId: input.projectId, owner: current.draftOwner, url: contents.getURL(), upload: config.upload
+        })) throw new Error(`未能确认原草稿，已停止覆盖。${hint}`);
+      } else {
+        report('uploading', `正在打开${config.label}发布页…`);
+        if (!input.videoPath || !fs.existsSync(input.videoPath) || !fs.statSync(input.videoPath).isFile()) {
+          throw new Error('成片文件不存在，请先重新渲染视频');
+        }
+        await this.load(current, config.upload, true);
+        await wait(600);
+        if (config.prepareUploadScript) {
+          await contents.executeJavaScript(config.prepareUploadScript, true).catch(() => false);
+          await wait(500);
+        }
+        await this.waitForScript(contents, UPLOAD_READY_SCRIPT, PAGE_TIMEOUT_MS,
+          `${config.label}上传页没有出现视频上传控件，请先在窗口里完成登录`);
+        report('uploading', `已选择成片，正在上传到${config.label}…`);
+        await this.setFileInput(contents, path.resolve(input.videoPath), config.fileSelectors);
+        await this.waitForScript(contents, formReadyScript(config), UPLOAD_TIMEOUT_MS,
+          `${config.label}没有在视频上传后出现标题和描述编辑区，请检查视频是否上传成功`);
+      }
 
-    report('filling', `正在填写${config.label}标题和描述…`);
-    if (!await contents.executeJavaScript(focusFieldScript(config, 'title'), true)) throw new Error(`没有找到${config.label}标题输入框`);
-    await contents.insertText(input.title);
-    if (input.body.trim()) {
-      if (!await contents.executeJavaScript(focusFieldScript(config, 'body'), true)) throw new Error(`没有找到${config.label}描述编辑区`);
-      await contents.insertText(input.body);
-    }
-    await wait(700);
-    const filled = await contents.executeJavaScript(readFieldsScript(config), true) as {
-      ok?: boolean;
-      title?: string;
-      bodyChars?: number;
-    };
-    if (!filled?.ok || !filled.title?.trim()) throw new Error(`${config.label}发布页没有接受填入的标题`);
-    if (input.body.trim() && !Number(filled.bodyChars)) throw new Error(`${config.label}发布页没有接受填入的描述`);
-
-    if (mode === 'draft') {
+      report('filling', `正在${previous ? '更新' : '填写'}${config.label}标题和描述…`);
+      for (const field of ['title', 'body'] as const) {
+        if (!await contents.executeJavaScript(focusFieldScript(config, field), true)) {
+          throw new Error(`没有找到${config.label}${field === 'title' ? '标题输入框' : '描述编辑区'}`);
+        }
+        if (input[field]) await contents.insertText(input[field]);
+        else contents.delete();
+      }
+      await wait(700);
+      const verify = async () => {
+        const fields = await readFields();
+        if (!fields || !matchesDraft(fields, input.title, draftBodyHash(input.body))) {
+          throw new Error(`${config.label}页面的标题或描述与填写内容不一致，请在页面内核对`);
+        }
+        return fields;
+      };
+      await verify();
+      current.draftOwner = input.projectId;
       let coverUploaded = false;
       if (input.coverPath && fs.existsSync(input.coverPath)) {
-        report('filling', `正在尝试为${config.label}注入专属比例封面…`);
+        report('filling', `正在为${config.label}更新封面…`);
         coverUploaded = await this.tryUploadCover(contents, path.resolve(input.coverPath));
       }
-      // 给页面自己的自动草稿一点落盘时间；这里不会点击发布。
       await wait(1800);
-      this.assertCurrent(key);
+      const filled = await verify();
+      const coverMessage = input.coverPath && !coverUploaded ? '，封面请手动确认' : '';
       return {
         status: 'draft',
         title: filled.title.trim(),
-        bodyChars: Number(filled.bodyChars ?? 0),
-        videoPath,
+        bodyChars: Array.from(filled.body.trim()).length,
+        videoPath: input.videoPath,
         url: contents.getURL(),
         coverUploaded,
-        message: coverUploaded
-          ? `已上传视频与专属封面并填入${config.label}草稿，请检查后手动点发布`
-          : input.coverPath
-            ? `已上传视频并填入${config.label}草稿（封面需在页面内手动确认），请检查后点发布`
-            : `已上传并填入${config.label}草稿`
+        message: `${previous ? '已更新' : '已上传视频并填入'}${config.label}草稿${coverMessage}，请核对页面并确认保存`
       };
+    } finally {
+      this.filling = false;
     }
-
-    report('publishing', `正在等待${config.label}发布按钮可用…`);
-    await this.executeAgreementScript(contents);
-    await this.waitForPublishButton(contents, config, PUBLISH_BUTTON_TIMEOUT_MS);
-    await wait(350);
-    const clicked = await contents.executeJavaScript(publishButtonScript(config.publishLabels), true) as { clicked?: boolean; label?: string };
-    if (!clicked?.clicked) throw new Error(`${config.label}发布按钮没有成功点击`);
-    report('publishing', `已点击${config.label}「${clicked.label || '发布'}」，正在核对结果…`);
-
-    // 有些平台点发布后还会弹二次确认；只在出现明确确认按钮时再点一次。
-    await wait(900);
-    try { await contents.executeJavaScript(publishButtonScript(config.confirmLabels), true); } catch { /* 没有二次确认 */ }
-
-    const outcome = await this.waitForPublishOutcome(contents);
-    if (outcome.state === 'error') throw new Error(`${config.label}发布失败：${outcome.message || '页面提示错误'}`);
-    if (outcome.state === 'success') {
-      return {
-        status: 'published',
-        title: filled.title.trim(),
-        bodyChars: Number(filled.bodyChars ?? 0),
-        videoPath,
-        url: contents.getURL(),
-        message: `${config.label}已确认发布${outcome.message ? `：${outcome.message}` : ''}`
-      };
-    }
-    return {
-      status: 'needs-review',
-      title: filled.title.trim(),
-      bodyChars: Number(filled.bodyChars ?? 0),
-      videoPath,
-      url: contents.getURL(),
-      message: `已点击${config.label}发布，但页面没有给出明确成功提示，请检查当前页面`
-    };
   }
 
   dispose(): void {
@@ -325,6 +270,8 @@ export class VideoPublisherView {
     }
     this.views.clear();
     this.attachedPlatform = null;
+    this.wanted = false;
+    this.bounds = null;
   }
 
   private liveWindow(): BrowserWindow | null {
@@ -332,13 +279,13 @@ export class VideoPublisherView {
     return win && !win.isDestroyed() ? win : null;
   }
 
-  private liveContents(platform: VideoPublishPlatform): WebContents | null {
+  private liveContents(platform: VideoPlatformId): WebContents | null {
     const contents = this.views.get(platform)?.view.webContents;
     return contents && !contents.isDestroyed() ? contents : null;
   }
 
   private notify(platform = this.currentPlatform): void {
-    this.ctx.window()?.webContents.send('video-publish:view-changed', platform);
+    this.liveWindow()?.webContents.send(`${this.scope}:view-changed`, platform);
   }
 
   private detach(view: WebContentsView): void {
@@ -365,53 +312,45 @@ export class VideoPublisherView {
       }
       current.view.setBounds(this.bounds);
       if (!current.started) {
-        const saved = this.ctx.lastPages.get(`video-publish:${this.currentPlatform}`);
-        const config = VIDEO_PUBLISHER_CONFIGS[this.currentPlatform];
-        void this.load(current, saved && isPublisherUrl(config, saved) ? saved : config.home);
+        const saved = this.ctx.lastPages.get(`${this.scope}:${this.currentPlatform}`);
+        const config = this.config(this.currentPlatform);
+        void this.load(current, saved && isPlatformUrl(config, saved) ? saved : config.home);
       }
     }
     if (before !== this.attachedPlatform) this.notify();
   }
 
-  private ensureView(platform: VideoPublishPlatform): PlatformView {
+  private ensureView(platform: VideoPlatformId): PlatformView {
     const existing = this.views.get(platform);
     if (existing && !existing.view.webContents.isDestroyed()) return existing;
-    const config = VIDEO_PUBLISHER_CONFIGS[platform];
-    const view = new WebContentsView({
-      webPreferences: {
-        partition: config.partition,
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-        webSecurity: true,
-        spellcheck: false
-      }
-    });
-    const current: PlatformView = { view, loading: false, error: '', started: false };
+    const config = this.config(platform);
+    const view = createPublisherView(config);
+    const current: PlatformView = { view, loading: false, error: '', started: false, navigation: 0 };
     const changed = () => { if (this.currentPlatform === platform) this.notify(platform); };
     const contents = view.webContents;
-    // 允许未挂载到可视区时正常完成创作者中心 SPA 渲染，供用户点击「同步后台数据」时读取已渲染 DOM。
-    contents.setBackgroundThrottling(false);
-    contents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-    contents.session.setPermissionCheckHandler(() => false);
-    keepLoginAcrossRestarts(contents.session, () => config.hosts);
     contents.setWindowOpenHandler(({ url }) => {
-      if (isPublisherUrl(config, url)) void this.load(current, url);
-      else if (/^https?:\/\//.test(url)) void openUrl(url);
+      if (isPlatformUrl(config, url)) void this.load(current, url);
+      else if (config.builtin && this.scope === 'video-publish' && /^https?:\/\//.test(url)) void openUrl(url);
       return { action: 'deny' };
     });
-    contents.on('will-navigate', (event, url) => { if (!isPublisherUrl(config, url)) event.preventDefault(); });
     contents.on('did-start-loading', () => { current.loading = true; current.error = ''; changed(); });
     contents.on('did-stop-loading', () => { current.loading = false; changed(); });
-    contents.on('did-navigate', (_event, url) => { this.remember(platform, config, url); changed(); });
+    contents.on('did-navigate', (_event, url) => {
+      current.draftOwner = undefined;
+      this.remember(platform, config, url);
+      changed();
+    });
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
-      if (isMainFrame) this.remember(platform, config, url);
+      if (isMainFrame) {
+        if (!isDraftEditor(url, config.upload)) current.draftOwner = undefined;
+        this.remember(platform, config, url);
+      }
       changed();
     });
     contents.on('page-title-updated', changed);
     contents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
       if (!isMainFrame || code === -3) return;
-      this.ctx.lastPages.forget(`video-publish:${platform}`);
+      this.ctx.lastPages.forget(`${this.scope}:${platform}`);
       current.loading = false;
       current.error = `页面打不开：${description}（${code}）`;
       changed();
@@ -425,19 +364,25 @@ export class VideoPublisherView {
     return current;
   }
 
-  private remember(platform: VideoPublishPlatform, config: VideoPublisherConfig, url: string): void {
-    if (isPublisherUrl(config, url)) this.ctx.lastPages.set(`video-publish:${platform}`, url);
+  private remember(platform: VideoPlatformId, config: VideoPublisherConfig, url: string): void {
+    if (isPlatformUrl(config, url)) this.ctx.lastPages.set(`${this.scope}:${platform}`, url);
   }
 
-  private async load(current: PlatformView, url: string): Promise<void> {
+  private async load(current: PlatformView, url: string, required = false): Promise<void> {
     current.started = true;
+    current.loading = true;
+    current.error = '';
+    const navigation = ++current.navigation;
     try {
-      if (url.includes('xiaohongshu.com')) {
+      if (this.scope === 'video-publish' && this.views.get('xiaohongshu') === current) {
         await this.syncXhsModuleCookiesIfNeeded(current.view.webContents.session);
       }
+      if (navigation !== current.navigation) throw new Error('页面已切换');
       await current.view.webContents.loadURL(url);
+      if (navigation !== current.navigation) throw new Error('页面已切换');
     } catch (error) {
-      if (isAborted(error)) return;
+      if (required) throw error;
+      if (isAborted(error) || navigation !== current.navigation) return;
       current.loading = false;
       if (!current.error) current.error = `页面打不开：${error instanceof Error ? error.message : String(error)}`;
       this.notify();
@@ -478,14 +423,17 @@ export class VideoPublisherView {
     } catch { /* 同步失败不影响手动扫码登录 */ }
   }
 
-  private requireCurrent(value: unknown): VideoPublishPlatform {
-    const platform = requirePlatform(value);
+  private requireCurrent(value: unknown): VideoPlatformId {
+    const platform = this.requirePlatform(value);
     if (platform !== this.currentPlatform) throw new Error('发布平台已切换，已取消上一个平台的操作');
     return platform;
   }
 
-  private assertCurrent(platform: VideoPublishPlatform): void {
-    if (this.currentPlatform !== platform) throw new Error('发布平台已切换，已取消上一个平台的操作');
+  private requirePlatform(value: unknown): VideoPlatformId {
+    const platform = String(value ?? '').trim();
+    if (!platform || !/^[a-z0-9_-]{1,64}$/i.test(platform)) throw new Error('不支持的视频发布平台');
+    this.config(platform);
+    return platform;
   }
 
   private async waitForScript<T>(contents: WebContents, script: string, timeoutMs: number, message: string): Promise<T> {
@@ -502,37 +450,6 @@ export class VideoPublisherView {
       await wait(500);
     }
     throw new Error(`${message}${lastError ? `：${lastError}` : ''}`);
-  }
-
-  private async waitForPublishButton(contents: WebContents, config: VideoPublisherConfig, timeoutMs: number): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (contents.isDestroyed()) throw new Error('发布窗口已关闭');
-      const result = await contents.executeJavaScript(publishButtonProbeScript(config.publishLabels), true) as { found?: boolean; enabled?: boolean };
-      if (result?.found && result.enabled) return;
-      await wait(700);
-    }
-    throw new Error(`${config.label}发布按钮一直没有变为可用，请在当前页面检查必要声明或上传状态`);
-  }
-
-  private async executeAgreementScript(contents: WebContents): Promise<void> {
-    try { await contents.executeJavaScript(AGREEMENT_SCRIPT, true); } catch { /* 没有协议勾选项 */ }
-  }
-
-  private async waitForPublishOutcome(contents: WebContents): Promise<{ state: 'success' | 'error' | 'idle'; message: string }> {
-    const deadline = Date.now() + PUBLISH_RESULT_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      if (contents.isDestroyed()) throw new Error('发布窗口已关闭');
-      const result = await contents.executeJavaScript(READ_PUBLISH_OUTCOME_SCRIPT, true) as {
-        state?: 'success' | 'error' | 'idle';
-        message?: string;
-      };
-      if (result?.state === 'success' || result?.state === 'error') {
-        return { state: result.state, message: String(result.message ?? '') };
-      }
-      await wait(700);
-    }
-    return { state: 'idle', message: '' };
   }
 
   /** 文件框本身不接收脚本赋值，使用 Chromium 调试协议把本地成片交给页面自己的上传流程。 */
@@ -574,8 +491,7 @@ export class VideoPublisherView {
       await wait(600);
       await this.setFileInput(contents, coverFile, coverSelectors);
       await wait(900);
-      await contents.executeJavaScript(clickVisibleTextScript(['完成', '确定', '确认']), true).catch(() => false);
-      return true;
+      return await contents.executeJavaScript(clickVisibleTextScript(['完成', '确定', '确认'], true), true);
     } catch {
       return false;
     }
@@ -586,38 +502,65 @@ export class VideoPublisherView {
    * 只在用户点击同步/回抓链接按钮时调用，不自动滚屏翻页、不调站点私有接口。
    */
   async inspectCreatorDom<T>(
-    platform: VideoPublishPlatform,
+    platform: VideoPlatformId,
     url: string,
     readyScript: string,
     extractScript: string,
     timeoutMs = 22_000
   ): Promise<{ finalUrl: string; data: T }> {
-    const key = requirePlatform(platform);
-    const config = VIDEO_PUBLISHER_CONFIGS[key];
-    if (!isPublisherUrl(config, url)) throw new Error(`不允许在${config.label}分区打开非官方域名：${url}`);
+    const key = this.requirePlatform(platform);
+    const config = this.config(key);
+    if (!isPlatformUrl(config, url)) throw new Error(`不允许在${config.label}分区打开非官方域名：${url}`);
 
-    const current = this.ensureView(key);
-    const contents = current.view.webContents;
-    current.started = true;
+    const view = createPublisherView(config);
+    view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
+    const contents = view.webContents;
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    const timeout = setTimeout(() => { if (!contents.isDestroyed()) contents.stop(); }, PAGE_TIMEOUT_MS);
     try {
       await contents.loadURL(url);
-    } catch (error) {
-      if (!isAborted(error)) throw error;
+      clearTimeout(timeout);
+      if (!isPlatformUrl(config, contents.getURL())) throw new Error('详情页跳转到了平台以外，已停止读取');
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (contents.isDestroyed()) throw new Error(`${config.label}视图已关闭`);
+        try {
+          const ready = await contents.executeJavaScript(readyScript, true);
+          if (ready) break;
+        } catch {}
+        await wait(600);
+      }
+      if (!isPlatformUrl(config, contents.getURL())) throw new Error('页面已离开平台，已停止读取');
+      const data = await contents.executeJavaScript(extractScript) as T;
+      return { finalUrl: contents.getURL(), data };
+    } finally {
+      clearTimeout(timeout);
+      if (!contents.isDestroyed()) contents.close();
     }
-
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (contents.isDestroyed()) throw new Error(`${config.label}视图已关闭`);
-      try {
-        const ready = await contents.executeJavaScript(readyScript, true);
-        if (ready) break;
-      } catch { /* 页面切换中，继续轮询已渲染状态 */ }
-      await wait(600);
-    }
-
-    const data = await contents.executeJavaScript(extractScript, true) as T;
-    return { finalUrl: contents.getURL(), data };
   }
+}
+
+function createPublisherView(config: VideoPublisherConfig): WebContentsView {
+  const view = new WebContentsView({
+    webPreferences: {
+      partition: config.partition,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      spellcheck: false
+    }
+  });
+  const contents = view.webContents;
+  contents.setBackgroundThrottling(false);
+  contents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  contents.session.setPermissionCheckHandler(() => false);
+  keepLoginAcrossRestarts(contents.session, () => config.hosts);
+  contents.on('will-navigate', (event, url) => { if (!isPlatformUrl(config, url)) event.preventDefault(); });
+  contents.on('will-redirect', (event, url, _inPlace, mainFrame) => {
+    if (mainFrame && !isPlatformUrl(config, url)) event.preventDefault();
+  });
+  return view;
 }
 
 const UPLOAD_READY_SCRIPT = `(() => Array.from(document.querySelectorAll('input[type="file"]')).some(element => {
@@ -631,16 +574,12 @@ const FIELD_HELPERS = `
     const style = getComputedStyle(element);
     return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
   };
-  const config = ${JSON.stringify({
-    douyin: {},
-    shipinhao: {},
-    xiaohongshu: {},
-    bilibili: {}
-  })};
+  const roots = [document.querySelector('wujie-app')?.shadowRoot, document].filter(Boolean);
+  const query = selector => roots.flatMap(root => Array.from(root.querySelectorAll(selector)));
   const findFirst = (selectors) => {
     for (const selector of selectors) {
       try {
-        const found = Array.from(document.querySelectorAll(selector)).find(visible);
+        const found = query(selector).find(visible);
         if (found) return found;
       } catch {}
     }
@@ -652,11 +591,11 @@ const FIELD_HELPERS = `
     element.getAttribute('data-placeholder'),
     element.getAttribute('name')
   ].filter(Boolean).join(' ');
-  const textInputs = Array.from(document.querySelectorAll('input')).filter(element => {
+  const textInputs = query('input').filter(element => {
     const type = (element.getAttribute('type') || 'text').toLowerCase();
     return visible(element) && !['file', 'checkbox', 'radio', 'hidden', 'button', 'submit'].includes(type);
   });
-  const bodyCandidates = Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).filter(visible);
+  const bodyCandidates = query('textarea, [contenteditable="true"]').filter(visible);
 `;
 
 function fieldsLocatorScript(config: VideoPublisherConfig): string {
@@ -666,7 +605,6 @@ function fieldsLocatorScript(config: VideoPublisherConfig): string {
     const bodySelectors = ${JSON.stringify(config.bodySelectors)};
     const title = findFirst(titleSelectors)
       || textInputs.find(element => /标题|作品名称|title/i.test(inputLabel(element)))
-      || textInputs[0]
       || null;
     const body = findFirst(bodySelectors)
       || bodyCandidates.find(element => element !== title && /描述|简介|正文|说明|desc|body/i.test(inputLabel(element)))
@@ -687,9 +625,10 @@ function focusFieldScript(config: VideoPublisherConfig, field: 'title' | 'body')
   return `(() => {
     const fields = ${fieldsLocatorScript(config)};
     const target = ${JSON.stringify(field)} === 'title' ? fields.title : fields.body;
-    if (!target) return false;
+    if (!target || target.disabled || target.readOnly) return false;
     target.scrollIntoView({ block: 'center' });
     target.focus();
+    if (target.getRootNode().activeElement !== target) return false;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
       target.select();
     } else {
@@ -707,15 +646,15 @@ function focusFieldScript(config: VideoPublisherConfig, field: 'title' | 'body')
 function readFieldsScript(config: VideoPublisherConfig): string {
   return `(() => {
     const fields = ${fieldsLocatorScript(config)};
+    if (!fields.title || !fields.body) return null;
     return {
-      ok: Boolean(fields.title && fields.body),
       title: fields.title?.value ?? fields.title?.innerText ?? fields.title?.textContent ?? '',
-      bodyChars: (fields.body?.value ?? fields.body?.innerText ?? fields.body?.textContent ?? '').length
+      body: fields.body?.value ?? fields.body?.innerText ?? fields.body?.textContent ?? ''
     };
   })()`;
 }
 
-function publishButtonProbeScript(labels: string[]): string {
+function clickVisibleTextScript(labels: string[], coverDialog = false): string {
   return `(() => {
     const normalize = value => String(value || '').replace(/\\s+/g, '').trim();
     const wanted = ${JSON.stringify(labels.map(label => label.replace(/\s+/g, '')))};
@@ -724,102 +663,16 @@ function publishButtonProbeScript(labels: string[]): string {
       const style = getComputedStyle(element);
       return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
     };
-    const button = Array.from(document.querySelectorAll('button, [role="button"]'))
-      .filter(visible)
-      .find(element => wanted.includes(normalize(element.innerText || element.textContent)));
-    const disabled = !button || Boolean(button.disabled) || button.getAttribute('aria-disabled') === 'true'
-      || /disabled|is-disabled/.test(button.className || '');
-    return { found: Boolean(button), enabled: Boolean(button && !disabled), label: normalize(button?.innerText || button?.textContent) };
-  })()`;
-}
-
-function publishButtonScript(labels: string[]): string {
-  return `(() => {
-    const normalize = value => String(value || '').replace(/\\s+/g, '').trim();
-    const wanted = ${JSON.stringify(labels.map(label => label.replace(/\s+/g, '')))};
-    const visible = element => {
-      const rect = element.getBoundingClientRect();
-      const style = getComputedStyle(element);
-      return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
-    };
-    const button = Array.from(document.querySelectorAll('button, [role="button"]'))
-      .filter(visible)
-      .find(element => wanted.includes(normalize(element.innerText || element.textContent)));
-    if (!button) return { clicked: false };
-    const disabled = Boolean(button.disabled) || button.getAttribute('aria-disabled') === 'true'
-      || /disabled|is-disabled/.test(button.className || '');
-    if (disabled) return { clicked: false, label: normalize(button.innerText || button.textContent) };
-    button.scrollIntoView({ block: 'center' });
-    button.click();
-    return { clicked: true, label: normalize(button.innerText || button.textContent) };
-  })()`;
-}
-
-const AGREEMENT_SCRIPT = `(() => {
-  const visible = element => {
-    const rect = element.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
-  };
-  for (const checkbox of Array.from(document.querySelectorAll('input[type="checkbox"]')).filter(visible)) {
-    if (checkbox.checked) continue;
-    const label = checkbox.closest('label')?.innerText || checkbox.parentElement?.innerText || '';
-    if (/我已阅读|同意|协议/.test(label)) checkbox.click();
-  }
-  return true;
-})()`;
-
-const READ_PUBLISH_OUTCOME_SCRIPT = `(() => {
-  const visible = element => {
-    const rect = element.getBoundingClientRect();
-    const style = getComputedStyle(element);
-    return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
-  };
-  const dialogs = Array.from(document.querySelectorAll(
-    '[role="alert"], [role="alertdialog"], [role="dialog"], .toast, .semi-toast, .arco-message, .ant-message, .el-message'
-  )).filter(visible);
-  const text = dialogs.map(element => element.innerText || element.textContent || '').join('\\n').trim();
-  const error = text.match(/(发布失败|上传失败|投稿失败|提交失败|请先登录|登录已失效|账号异常|内容违规|不可发布)/);
-  if (error) return { state: 'error', message: error[0] };
-  const success = text.match(/(发布成功|发表成功|投稿成功|提交成功|作品已发布|已提交审核|审核中)/);
-  if (success) return { state: 'success', message: success[0] };
-  const href = location.href;
-  if (/(?:\\/success|\\/result|\\/manage|\\/upload-manager)(?:[/?#]|$)/i.test(href)) {
-    return { state: 'success', message: '页面已进入发布结果或作品管理页' };
-  }
-  return { state: 'idle', message: '' };
-})()`;
-
-function clickVisibleTextScript(labels: string[]): string {
-  return `(() => {
-    const normalize = value => String(value || '').replace(/\\s+/g, '').trim();
-    const wanted = ${JSON.stringify(labels.map(label => label.replace(/\s+/g, '')))};
-    const visible = element => {
-      const rect = element.getBoundingClientRect();
-      const style = getComputedStyle(element);
-      return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
-    };
-    const target = Array.from(document.querySelectorAll('button, [role="button"], [role="tab"], .creator-tab'))
+    const root = ${coverDialog} ? Array.from(document.querySelectorAll('[role="dialog"], [class*="modal"], [class*="dialog"]'))
+      .find(element => visible(element) && /封面/.test(element.innerText || '')) : document;
+    if (!root) return false;
+    const target = Array.from(root.querySelectorAll('button, [role="button"], [role="tab"], .creator-tab'))
       .filter(visible)
       .find(element => wanted.includes(normalize(element.innerText || element.textContent)));
     if (!target) return false;
     target.click();
     return true;
   })()`;
-}
-
-function requirePlatform(value: unknown): VideoPublishPlatform {
-  if (value === 'douyin' || value === 'shipinhao' || value === 'xiaohongshu' || value === 'bilibili') return value;
-  throw new Error('不支持的视频发布平台');
-}
-
-function isPublisherUrl(config: VideoPublisherConfig, value: string): boolean {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== 'https:') return false;
-    return config.hosts.some(domain => url.hostname === domain || url.hostname.endsWith(`.${domain}`));
-  } catch {
-    return false;
-  }
 }
 
 function isAborted(error: unknown): boolean {
