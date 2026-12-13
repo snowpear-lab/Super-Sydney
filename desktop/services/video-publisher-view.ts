@@ -393,6 +393,7 @@ export class VideoPublisherView {
     });
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
       if (isMainFrame) {
+        if (this.picker) this.refreshPicker(platform);
         if (!isDraftEditor(url, config.upload)) current.draftOwner = undefined;
         this.remember(platform, config, url);
       }
