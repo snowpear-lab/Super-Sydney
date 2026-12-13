@@ -3,6 +3,8 @@ import type { VideoCollectionAnchor, VideoPlatformConfigView } from '../shared.t
 import { isPlatformUrl, workKey } from './video-work-url.ts';
 import { pageBarrier } from './video-search.ts';
 
+export type PlayerMedia = { urls: string[]; seconds: number; width: number; height: number };
+
 export type CollectionPage = {
   barrier?: string;
   mediaError?: string;
@@ -11,6 +13,7 @@ export type CollectionPage = {
   author?: string;
   metrics?: string;
   media?: string[];
+  playerMedia?: PlayerMedia;
   playerPending?: boolean;
 };
 
@@ -45,14 +48,17 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
   const video = platform === 'douyin'
     ? videos.find(element => element.closest('[data-e2e="player-container"], xg-video-container')) || videos[0]
     : videos[0];
+  let confirmedPlayer = false;
   if (platform === 'douyin') {
     const player = video?.closest('[data-e2e="player-container"], [data-aweme-id], [data-video-id]');
     for (const container of [active, player]) {
       const id = container?.getAttribute('data-aweme-id') || container?.getAttribute('data-video-id') ||
         container?.className?.match(/(?:^|\s)video_(\d+)(?:\s|$)/)?.[1];
-      if (id && /^\d+$/.test(id) && identify(platform, `https://www.douyin.com/video/${id}`) !== identify(platform, location.href)) {
+      if (!id || !/^\d+$/.test(id)) continue;
+      if (identify(platform, `https://www.douyin.com/video/${id}`) !== identify(platform, location.href)) {
         return { media: [], mediaError: '播放器与所选作品不一致，请重新打开原作' };
       }
+      if (container === player && location.pathname.replace(/\/$/, '') === `/video/${id}`) confirmedPlayer = true;
     }
   }
   const scope = active || video?.closest('article');
@@ -68,7 +74,7 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
   };
   const sameWork = (value: unknown) => {
     const url = absolute(value);
-    return url && new URL(url).hostname === location.hostname && identify(platform, url) === identify(platform, location.href);
+    return Boolean(url) && new URL(url).hostname === location.hostname && identify(platform, url) === identify(platform, location.href);
   };
   const meta = (name: string) => document.head?.querySelector<HTMLMetaElement>(
     `meta[property="${name}"], meta[name="${name}"]`)?.content.trim() || '';
@@ -109,6 +115,24 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
       for (const name of ['og:video:secure_url', 'og:video:url', 'og:video', 'twitter:player:stream']) add(meta(name));
     }
   }
+  let playerMedia: PlayerMedia | undefined;
+  const blobPlayer = confirmedPlayer && metadataAllowed && videos.length === 1 && !mediaError && sources.size === 1 &&
+    video.currentSrc?.startsWith(`blob:${location.origin}/`);
+  if (blobPlayer && video.readyState >= 2 &&
+      Number.isFinite(video.duration) && video.duration > 0 && video.videoWidth && video.videoHeight) {
+    const urls = new Set<string>();
+    const entries = performance.getEntriesByType('resource') as (PerformanceResourceTiming & { contentType?: string })[];
+    for (const resource of entries) {
+      if (!['fetch', 'xmlhttprequest'].includes(resource.initiatorType) || ![200, 206].includes(resource.responseStatus) ||
+          !/^(video|audio)\/mp4$/i.test(resource.contentType || '')) continue;
+      const url = absolute(resource.name);
+      if (url.startsWith('https:') && new URL(url).hostname.endsWith('.douyinvod.com')) urls.add(url);
+      if (urls.size > 2) break;
+    }
+    if (urls.size && urls.size <= 2) {
+      playerMedia = { urls: [...urls], seconds: video.duration, width: video.videoWidth, height: video.videoHeight };
+    }
+  }
   const title = text('#detail-title, h1, .video-title, [data-e2e="video-title"]') ||
     (typeof description?.name === 'string' ? description.name : '') || (metadataAllowed ? meta('og:title') : '');
   const copy = text('#detail-desc, #v_desc .desc-info-text, [data-e2e="video-desc"], .video-desc, .video-description, .note-content .desc, [class*="video-caption"], article .description, main .description, #description-inline-expander, .feed-desc') ||
@@ -120,7 +144,9 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
     author: text('.author, .up-name, .username, .user-name, [data-e2e="video-author-name"], [class*="author-name"]').slice(0, 80),
     metrics: text('.like-wrapper, [class*="stat"], [class*="play-count"], [data-e2e="video-like-count"], [class*="like-count"]').slice(0, 120),
     mediaError,
-    playerPending: platform === 'douyin' && (!video || (video.readyState === 0 && video.preload !== 'none')),
+    playerMedia,
+    playerPending: platform === 'douyin' && (!video || (video.readyState === 0 && video.preload !== 'none') ||
+      (blobPlayer && !playerMedia)),
     media: [...sources]
   };
 }
@@ -131,6 +157,7 @@ export function videoDetailScripts(platform: string) {
     const data = ${script};
     if (data.barrier || data.mediaError) return true;
     if (data.playerPending || !data.media.length) return false;
+    if (data.playerMedia) return data.playerMedia.urls.length === 2;
     return performance.now() > 4000 || Boolean(data.copyText && data.media.some(url => url.startsWith('https:')));
   })()`;
   return { script, ready };

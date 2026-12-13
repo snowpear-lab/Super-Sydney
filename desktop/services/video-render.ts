@@ -3,6 +3,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { BrowserWindow } from 'electron';
 import type { VideoFrameSpec } from './video-frame-spec';
+import type { PlayerFiles } from './video-collection-hls';
 
 /**
  * 依赖 Electron 与子进程的成片工具：画面帧截图、ffprobe 取时长、ffmpeg 合成。
@@ -288,11 +289,52 @@ export async function runFfmpeg(tools: FfmpegTools, args: string[], timeoutMs = 
   }
 }
 
-export async function remuxCollectedVideo(source: string, format: 'mov' | 'mpegts', target: string): Promise<void> {
+async function playerTrackMap(tools: FfmpegTools, inputs: string[], player: PlayerFiles) {
+  const tracks = new Map<string, string>();
+  for (const [index, file] of inputs.entries()) {
+    const output = await run(tools.ffprobe, [
+      '-v', 'error', '-protocol_whitelist', 'file', '-f', 'mov', '-show_entries',
+      'stream=index,codec_type,codec_tag_string,duration,width,height', '-of', 'json', file
+    ], 30_000);
+    const { streams = [] } = JSON.parse(output) as {
+      streams?: Array<{
+        index: number; codec_type: string; codec_tag_string: string; duration?: string; width?: number; height?: number;
+      }>;
+    };
+    for (const stream of streams) {
+      const kind = stream.codec_type;
+      if (kind !== 'video' && kind !== 'audio') continue;
+      if (['encv', 'enca'].includes(stream.codec_tag_string)) throw new Error('播放器使用加密轨道，已停止采集');
+      if (tracks.has(kind) || (inputs.length > 1 && streams.length !== 1)) throw new Error('无法确认音视频轨道属于同一作品');
+      const duration = Number(stream.duration);
+      if (!Number.isFinite(duration) || duration <= 0 || Math.abs(duration - player.seconds) > 1 ||
+          (kind === 'video' && (stream.width !== player.width || stream.height !== player.height))) {
+        throw new Error('音视频轨道与所选作品的时长或分辨率不一致');
+      }
+      tracks.set(kind, `${index}:${stream.index}`);
+    }
+  }
+  const video = tracks.get('video');
+  const audio = tracks.get('audio');
+  if (!video || !audio) throw new Error('未完整读取画面和声音，请打开原作确认播放后重试');
+  return ['-map', video, '-map', audio];
+}
+
+export async function remuxCollectedVideo(source: string, format: 'mov' | 'mpegts', target: string, player?: PlayerFiles): Promise<void> {
   const tools = await resolveFfmpeg();
+  const inputs = player?.second ? [source, player.second] : [source];
+  const mapping = player ? await playerTrackMap(tools, inputs, player) : ['-map', '0:v:0', '-map', '0:a:0?'];
   await runFfmpeg(tools, [
     '-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror', '-n',
-    '-protocol_whitelist', 'file', '-f', format, '-i', source,
-    '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', target
+    ...inputs.flatMap(file => ['-protocol_whitelist', 'file', '-f', format, '-i', file]),
+    ...mapping, '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', target
   ], 120_000);
+  if (player) {
+    const result = await probeVideo(tools, target);
+    const durations = [result.seconds, result.videoDuration, result.audioDuration];
+    if (!result.hasAudio || result.width !== player.width || result.height !== player.height ||
+        durations.some(duration => !duration || Math.abs(duration - player.seconds) > 1)) {
+      throw new Error('合并后的视频不完整，请重试');
+    }
+  }
 }

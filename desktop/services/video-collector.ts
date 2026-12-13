@@ -7,10 +7,11 @@ import { writeFileAtomic } from './atomic-file.ts';
 import type { VideoPlatformRegistry } from './video-platforms.ts';
 import { workKey } from './video-work-url.ts';
 import {
-  fetchPlayback, isPlaybackUrl, MAX_VIDEO_BYTES, mediaChunks, RestrictedPlayback, saveHlsPlayback, type MediaFetch, type RemuxPlayback
+  fetchPlayback, isPlaybackUrl, MAX_VIDEO_BYTES, mediaChunks, RestrictedPlayback, saveHlsPlayback, UnreadableBlob,
+  type MediaFetch, type RemuxPlayback
 } from './video-collection-hls.ts';
 import {
-  cleanText, douyinTitleText, matchesSelectedWork, videoAnchor, videoDetailScripts, type CollectionPage
+  cleanText, douyinTitleText, matchesSelectedWork, videoAnchor, videoDetailScripts, type CollectionPage, type PlayerMedia
 } from './video-collection-dom.ts';
 
 type CollectionBrowser = {
@@ -79,14 +80,14 @@ async function hasVideoTrack(file: string, size: number, webm: boolean): Promise
   }
 }
 
-async function writeVideoFile(response: Response, type: string, temporary: string, signal: AbortSignal) {
-  if (type && !['video/mp4', 'video/webm', 'video/quicktime', 'application/octet-stream'].includes(type)) {
+async function writeVideoFile(response: Response, type: string, temporary: string, signal: AbortSignal, limit = MAX_VIDEO_BYTES) {
+  if (type && !['video/mp4', 'audio/mp4', 'video/webm', 'video/quicktime', 'application/octet-stream'].includes(type)) {
     await response.body?.cancel();
     throw new Error('返回的内容不是支持的视频文件');
   }
   let header = Buffer.alloc(0);
   const content = async function* () {
-    for await (const chunk of mediaChunks(response, MAX_VIDEO_BYTES, '视频超过 512 MB')) {
+    for await (const chunk of mediaChunks(response, limit, '视频超过 512 MB')) {
       if (header.length < 12) header = Buffer.concat([header, chunk.subarray(0, 12 - header.length)]);
       yield chunk;
     }
@@ -101,25 +102,58 @@ async function writeVideoFile(response: Response, type: string, temporary: strin
 type PlaybackOptions = {
   hosts: string[];
   remux?: RemuxPlayback;
+  playerMedia?: PlayerMedia;
   progress?: (completed: number, total: number) => void;
 };
+
+async function savePlayerMedia(player: PlayerMedia, temporary: string, fetchMedia: MediaFetch, signal: AbortSignal,
+  { remux, progress }: PlaybackOptions) {
+  const { urls, seconds, width, height } = player;
+  if (!remux || !urls.length || urls.length > 2 || urls.some(url => !isPlaybackUrl(['douyinvod.com'], url)) ||
+      !Number.isFinite(seconds) || seconds <= 0 || !Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+    throw new Error('未能确认当前作品的音视频来源');
+  }
+  const files = urls.map((_, index) => `${temporary}.track${index}`);
+  let remaining = MAX_VIDEO_BYTES;
+  try {
+    progress?.(0, files.length);
+    for (const [index, url] of urls.entries()) {
+      const response = await fetchPlayback(fetchMedia, url, signal);
+      const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() || '';
+      const format = await writeVideoFile(response, type, files[index], signal, remaining);
+      if (format !== 'mp4') throw new Error('播放器返回的音视频轨道格式不正确');
+      remaining -= (await fs.promises.stat(files[index])).size;
+      progress?.(index + 1, files.length);
+    }
+    await remux(files[0], 'mov', temporary, { second: files[1], seconds, width, height });
+  } finally {
+    await Promise.all(files.map(file => fs.promises.rm(file, { force: true })));
+  }
+}
 
 export async function saveCollectionVideo(url: string, base: string, fetchMedia: MediaFetch, options?: PlaybackOptions): Promise<string> {
   await fs.promises.mkdir(path.dirname(base), { recursive: true });
   const temporary = `${base}.part`;
   const signal = AbortSignal.timeout(120_000);
-  const response = await fetchPlayback(fetchMedia, url, signal);
-  const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() || '';
   try {
     let extension: string;
-    if (type.includes('mpegurl') || /\.m3u8(?:[?#]|$)/i.test(url)) {
-      if (!options?.remux || !isPlaybackUrl(options.hosts, url)) {
-        await response.body?.cancel();
-        throw new Error('当前播放清单无法合并为视频文件');
-      }
-      await saveHlsPlayback(response, url, options.hosts, temporary, fetchMedia, signal, options.remux, options.progress);
-      extension = 'mp4';
-    } else extension = await writeVideoFile(response, type, temporary, signal);
+    const response = await fetchPlayback(fetchMedia, url, signal).catch(async error => {
+      if (!(error instanceof UnreadableBlob) || !url.startsWith('blob:') || !options?.playerMedia) throw error;
+      await savePlayerMedia(options.playerMedia, temporary, fetchMedia, signal, options);
+      return null;
+    });
+    if (!response) extension = 'mp4';
+    else {
+      const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() || '';
+      if (type.includes('mpegurl') || /\.m3u8(?:[?#]|$)/i.test(url)) {
+        if (!options?.remux || !isPlaybackUrl(options.hosts, url)) {
+          await response.body?.cancel();
+          throw new Error('当前播放清单无法合并为视频文件');
+        }
+        await saveHlsPlayback(response, url, options.hosts, temporary, fetchMedia, signal, options.remux, options.progress);
+        extension = 'mp4';
+      } else extension = await writeVideoFile(response, type, temporary, signal);
+    }
     const { size } = await fs.promises.stat(temporary);
     if (size > MAX_VIDEO_BYTES) throw new Error('视频超过 512 MB');
     if (!await hasVideoTrack(temporary, size, extension === 'webm')) throw new Error('文件缺少视频轨道或视频数据不完整');
@@ -372,7 +406,8 @@ export class VideoCollector {
             const hosts = [...config.hosts, ...(MEDIA_HOSTS.get(config.id) ?? [])];
             for (const url of data.mediaError ? [] : mediaUrls(hosts, data.media, finalUrl)) {
               try {
-                item.videoPath = await saveCollectionVideo(url, base, fetchMedia, { hosts, remux: this.remux, progress });
+                const playerMedia = config.id === 'douyin' ? data.playerMedia : undefined;
+                item.videoPath = await saveCollectionVideo(url, base, fetchMedia, { hosts, remux: this.remux, progress, playerMedia });
                 break;
               } catch (error) {
                 reason = errorText(error);

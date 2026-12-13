@@ -130,7 +130,7 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
       {progress && <span className="collector-progress" role="status">
         正在采集 {progress.index}/{progress.total}
         {progress.segments && (progress.segments.completed === progress.segments.total
-          ? ' · 正在合并视频' : ` · 分片 ${progress.segments.completed}/${progress.segments.total}`)} · {progress.title}
+          ? ' · 正在合并视频' : ` · 已下载 ${progress.segments.completed}/${progress.segments.total}`)} · {progress.title}
       </span>}
       {pane === 'web' && !progress && <span role="status">{busy === 'search' ? '正在各平台的搜索框中输入关键词' :
         picking ? '点「＋ 锚定」选片，再点可取消。选好后直接下载视频和文案。' : '打开搜索结果后，点击「选择视频」逐条锚定。'}</span>}

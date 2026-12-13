@@ -2,10 +2,11 @@ const { app, BrowserWindow, session } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 
-async function until(check, label) {
-  const deadline = Date.now() + 4000;
+async function until(check, label, timeout = 4000) {
+  const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     if (await check()) return;
     await delay(35);
@@ -201,9 +202,9 @@ async function verify() {
 
 async function verifyDownload(directory) {
   const timeout = setTimeout(() => {
-    console.error('采集窗口测试超时');
+    console.error('采集窗口测试超时', inspected, requested, view.state());
     app.exit(1);
-  }, 13000);
+  }, 21000);
   const { VideoPlatformRegistry } = require(path.join(directory, 'main/video-platforms.cjs'));
   const { VideoPublisherView } = require(path.join(directory, 'main/video-publisher-view.cjs'));
   const { registerVideoCollectorIpc } = require(path.join(directory, 'main/video-collector.cjs'));
@@ -213,6 +214,9 @@ async function verifyDownload(directory) {
   const restricted = 'https://media.douyinvod.com/restricted.mp4';
   const refreshed = 'https://media.douyinvod.com/refreshed.mp4';
   const retryPage = 'https://www.douyin.com/video/7461234567890123482';
+  const splitPage = 'https://www.douyin.com/video/7461234567890123483';
+  const picture = 'https://media.douyinvod.com/picture.mp4';
+  const sound = 'https://media.douyinvod.com/sound.mp4';
   const requested = [];
   const detached = [];
   const search = 'https://www.douyin.com/search/edit';
@@ -236,17 +240,36 @@ async function verifyDownload(directory) {
   const inspected = [];
   const platform = session.fromPartition(registry.get('douyin').partition);
   platform.protocol.handle('https', request => {
-    if ([media, restricted, refreshed].includes(request.url)) {
+    if ([media, restricted, refreshed, picture, sound].includes(request.url)) {
       requested.push(request.url);
-      const headers = { 'access-control-allow-origin': 'https://www.douyin.com', 'content-type': 'video/mp4' };
+      const headers = { 'access-control-allow-origin': 'https://www.douyin.com', 'timing-allow-origin': '*', 'content-type': 'video/mp4' };
       if (request.url === restricted || request.referrer !== 'https://www.douyin.com/') {
         return new Response(null, { status: 403, headers });
       }
-      return fs.existsSync(sample) ? new Response(fs.readFileSync(sample), { headers }) : new Response(null, { status: 404, headers });
+      const file = [picture, sound].includes(request.url) ? path.join(directory, path.basename(request.url)) : sample;
+      return fs.existsSync(file) ? new Response(fs.readFileSync(file), { headers }) : new Response(null, { status: 404, headers });
     }
-    if (![source, search, retryPage].includes(request.url)) return new Response(null, { status: 404 });
+    if (![source, search, retryPage, splitPage].includes(request.url)) return new Response(null, { status: 404 });
     inspected.push(request.url);
-    const page = request.url === search ? `
+    const page = request.url === splitPage ? `
+      <main class="video_7461234567890123483" data-e2e="player-container">
+        <video width="500" height="320" autoplay muted></video><h1>分轨作品</h1>
+      </main>
+      <script>
+        const source = new MediaSource();
+        document.querySelector('video').src = URL.createObjectURL(source);
+        source.addEventListener('sourceopen', async () => {
+          const audio = source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+          const video = source.addSourceBuffer('video/mp4; codecs="avc1.42C01E"');
+          for (const [url, buffer] of [['${sound}', audio], ['${picture}', video]]) {
+            const bytes = await (await fetch(url)).arrayBuffer();
+            const done = new Promise(resolve => buffer.addEventListener('updateend', resolve, { once: true }));
+            buffer.appendBuffer(bytes);
+            await done;
+          }
+          source.endOfStream();
+        }, { once: true });
+      </script>` : request.url === search ? `
       <style>body{display:flex}</style>
       <article style="width:240px;height:300px" onclick="window.open('${source}', '_blank')">
         <img style="width:240px;height:165px;display:block"><div>01:23</div><div>从卡片直接下载</div><div>@ 作者</div>
@@ -256,6 +279,9 @@ async function verifyDownload(directory) {
       </article>
       <article style="width:240px;height:300px" onclick="openModal('7461234567890123482', '${restricted}')">
         <img style="width:240px;height:165px;display:block"><div>02:15</div><div>只有卡片标题 #视频</div><div>@ 作者</div>
+      </article>
+      <article style="width:240px;height:300px" onclick="window.open('${splitPage}', '_blank')">
+        <img style="width:240px;height:165px;display:block"><div>00:02</div><div>分轨作品</div><div>@ 作者</div>
       </article>
       <script>
         function openModal(id, playback) {
@@ -353,6 +379,31 @@ async function verifyDownload(directory) {
       assert.equal(retried.status, 'collected', retried.error);
       assert.equal(retried.copyPath, failed.copyPath);
       assert.deepEqual(fs.readFileSync(retried.videoPath), fs.readFileSync(sample));
+      await activate('平台网页');
+      await until(() => view.state().visible, '返回选片页');
+      await contents.executeJavaScript(`document.querySelector('[role="dialog"]').remove(); history.replaceState({}, '', '/search/edit');`);
+      await clickAnchor(750);
+      await activate('下载视频和文案');
+      await until(() => evaluate(`!!${button('采集记录 4')}`), '下载动态播放器的画面和声音', 12000);
+      const [split] = await evaluate('window.sydney.listVideoCollection()');
+      assert.equal(split.url, splitPage);
+      assert.equal(split.status, 'collected', `${split.error} ${JSON.stringify(requested)}`);
+      assert.deepEqual(requested.slice(4), [sound, picture, sound, picture]);
+      assert.deepEqual(detached, []);
+      const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries',
+        'stream=codec_type,width,height:format=duration', '-of', 'json', split.videoPath], { encoding: 'utf8' }));
+      assert.deepEqual(probe.streams.map(stream => stream.codec_type), ['video', 'audio']);
+      assert.equal(probe.streams[0].width, 160);
+      assert.ok(Math.abs(Number(probe.format.duration) - 2) < 0.1);
+      assert.ok(!fs.readdirSync(path.dirname(split.videoPath)).some(file => file.includes('.part')));
+      const { remuxCollectedVideo } = require(path.join(directory, 'main/video-render.cjs'));
+      const input = path.join(directory, 'picture.mp4');
+      const rejected = path.join(directory, 'wrong.mp4');
+      const expected = { width: 160, height: 120, seconds: 2 };
+      await assert.rejects(remuxCollectedVideo(input, 'mov', rejected, expected), /未完整读取画面和声音/);
+      await assert.rejects(remuxCollectedVideo(input, 'mov', rejected, { ...expected, second: input }), /同一作品/);
+      await assert.rejects(remuxCollectedVideo(input, 'mov', rejected, { ...expected, seconds: 30 }), /时长或分辨率/);
+      assert.equal(fs.existsSync(rejected), false);
     }
   } catch (error) {
     console.error(view.state(), inspected, await evaluate('document.title + document.body.innerText'));

@@ -8,7 +8,7 @@ import { VideoPlatformRegistry, isPlatformUrl } from '../services/video-platform
 import { VideoCollector, saveCollectionVideo } from '../services/video-collector.ts';
 import { videoDetailScripts, matchesSelectedWork, videoAnchor, type CollectionPage } from '../services/video-collection-dom.ts';
 import { pageMediaFetch } from '../services/video-collection-page.ts';
-import { RestrictedPlayback } from '../services/video-collection-hls.ts';
+import { RestrictedPlayback, UnreadableBlob } from '../services/video-collection-hls.ts';
 import { videoSearchScript } from '../services/video-search.ts';
 
 function environment(context: TestContext) {
@@ -179,6 +179,51 @@ test('抖音等待主播放器，排除页头小视频、扫码提示和其他�
   assert.equal(detail.copyText, '');
   container.className = 'player video_44';
   assert.match(vm.runInNewContext(script, page).mediaError, /不一致/);
+});
+
+test('仅在确认作品的独立动态播放器中匹配 MP4，去重范围请求并排除混杂或受限来源', () => {
+  const location = new URL('https://www.douyin.com/video/43');
+  const container = { className: 'video_43', getAttribute: () => null };
+  const player = {
+    currentSrc: 'blob:https://www.douyin.com/test', readyState: 4, duration: 112.4, videoWidth: 768, videoHeight: 576,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 640, bottom: 360, width: 640, height: 360 }),
+    closest: (selector: string) => selector.includes('player-container') ? container : null,
+    getAttribute: () => null, matches: () => false, querySelectorAll: () => []
+  };
+  const picture = 'https://media.douyinvod.com/picture';
+  const sound = 'https://media.douyinvod.com/sound';
+  const entry = { name: picture, initiatorType: 'fetch', responseStatus: 206, contentType: 'video/mp4' };
+  const entries = [{ ...entry, name: 'https://unrelated.invalid/video' },
+    { ...entry, name: `${picture}/error`, responseStatus: 403 }, { ...entry, name: `${picture}/text`, contentType: 'text/html' }];
+  const page = {
+    URL, location, performance: { now: () => 5000, getEntriesByType: () => entries },
+    innerHeight: 800, innerWidth: 1200, getComputedStyle: () => ({}),
+    document: {
+      baseURI: location.href, head: { querySelector: () => null }, body: { innerText: '' },
+      querySelectorAll: (selector: string) => selector === 'video' ? [player] : []
+    }
+  };
+  const { script, ready } = videoDetailScripts('douyin');
+  assert.equal(vm.runInNewContext(ready, page), false);
+  entries.push(entry, entry);
+  assert.equal(vm.runInNewContext(ready, page), false);
+  entries.push({ ...entry, name: sound });
+  assert.equal(vm.runInNewContext(ready, page), true);
+  const data = vm.runInNewContext(script, page);
+  assert.deepEqual([...data.playerMedia.urls], [picture, sound]);
+  assert.deepEqual([...data.media], [player.currentSrc]);
+  assert.equal(data.playerMedia.seconds, player.duration);
+  entries.push({ ...entry, name: `${picture}/other` });
+  assert.equal(vm.runInNewContext(script, page).playerMedia, undefined);
+  entries.pop();
+  container.className = 'video_44';
+  assert.match(vm.runInNewContext(script, page).mediaError, /不一致/);
+  container.className = '';
+  assert.equal(vm.runInNewContext(script, page).playerMedia, undefined);
+  container.className = 'video_43';
+  player.matches = () => true;
+  assert.equal(vm.runInNewContext(script, page).playerMedia, undefined);
+  assert.match(vm.runInNewContext(script, page).mediaError, /限制/);
 });
 
 test('抖音详情没有独立描述时保留完整标题，保存 TXT 并标注来源', async context => {
@@ -579,6 +624,52 @@ test('拒绝直播、加密清单和未授权域名，分片失败不会留下�
       hosts: ['media.example.com'], remux: async () => assert.fail('不应合并不完整的媒体')
     }), expected);
     assert.deepEqual(calls, requestedPart ? [url, requestedPart] : [url]);
+    assert.deepEqual(fs.readdirSync(directory), []);
+  }
+});
+
+test('普通 Blob 可直接读取时只保存原视频，不请求播放器的其他资源', async context => {
+  const { directory } = environment(context);
+  const blob = 'blob:https://www.douyin.com/test';
+  const playerMedia = { urls: ['https://media.douyinvod.com/picture'], seconds: 2, width: 160, height: 120 };
+  const result = await saveCollectionVideo(blob, path.join(directory, 'clip'), async source => {
+    assert.equal(source, blob);
+    return new Response(mediaFile());
+  }, { hosts: ['douyinvod.com'], playerMedia });
+  assert.deepEqual(fs.readFileSync(result), mediaFile());
+});
+
+test('分轨下载前检查所有域名，未授权、不完整或合并失败时不留下无声成片和临时文件', async context => {
+  const { directory } = environment(context);
+  const blob = 'blob:https://www.douyin.com/test';
+  const base = path.join(directory, 'clip');
+  const picture = 'https://media.douyinvod.com/picture';
+  const sound = 'https://media.douyinvod.com/sound';
+  const player = { seconds: 112.4, width: 768, height: 576 };
+  for (const [url, status, expected] of [
+    ['https://other.invalid/sound', 200, /来源/], [sound, 403, /HTTP 403/], [sound, 206, /完整媒体/], [sound, 200, /合并失败/]
+  ] as const) {
+    const requests: string[] = [];
+    let merged = false;
+    await assert.rejects(saveCollectionVideo(blob, base, async source => {
+      if (source === blob) throw new UnreadableBlob();
+      requests.push(source);
+      return source === picture ? new Response(mediaFile()) :
+        new Response(mediaFile('soun'), { status, headers: { 'content-type': 'audio/mp4' } });
+    }, {
+      hosts: ['douyinvod.com'], playerMedia: { ...player, urls: [picture, url] },
+      async remux(first, format, target, files) {
+        merged = true;
+        assert.equal(format, 'mov');
+        assert.equal(files?.seconds, player.seconds);
+        assert.deepEqual(fs.readFileSync(first), mediaFile());
+        assert.deepEqual(fs.readFileSync(files!.second!), mediaFile('soun'));
+        fs.writeFileSync(target, 'incomplete');
+        throw new Error('合并失败');
+      }
+    }), expected);
+    assert.deepEqual(requests, url === sound ? [picture, sound] : []);
+    assert.equal(merged, url === sound && status === 200);
     assert.deepEqual(fs.readdirSync(directory), []);
   }
 });

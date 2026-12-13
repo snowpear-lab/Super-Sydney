@@ -1,14 +1,17 @@
 import fs from 'node:fs';
 import { Readable } from 'node:stream';
 import { isPlatformUrl } from './video-work-url.ts';
+import type { PlayerMedia } from './video-collection-dom.ts';
 
 export type MediaFetch = (url: string, options: RequestInit) => Promise<Response>;
-export type RemuxPlayback = (source: string, format: 'mov' | 'mpegts', target: string) => Promise<void>;
+export type PlayerFiles = Omit<PlayerMedia, 'urls'> & { second?: string };
+export type RemuxPlayback = (source: string, format: 'mov' | 'mpegts', target: string, player?: PlayerFiles) => Promise<void>;
 export const MAX_VIDEO_BYTES = 512 * 1024 * 1024;
 const MAX_PLAYLIST_BYTES = 1024 * 1024;
 const MAX_SEGMENTS = 2048;
 
 export class RestrictedPlayback extends Error {}
+export class UnreadableBlob extends Error {}
 
 export function isPlaybackUrl(hosts: string[], value: string): boolean {
   if (value.length > 8192 || !isPlatformUrl({ hosts }, value)) return false;

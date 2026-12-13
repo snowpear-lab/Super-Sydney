@@ -1,5 +1,5 @@
 import type { WebContents } from 'electron';
-import { RestrictedPlayback, type MediaFetch } from './video-collection-hls.ts';
+import { RestrictedPlayback, UnreadableBlob, type MediaFetch } from './video-collection-hls.ts';
 
 export function pageMediaFetch(contents: Pick<WebContents, 'isDestroyed' | 'getURL' | 'executeJavaScriptInIsolatedWorld'>,
   page: string): MediaFetch {
@@ -28,7 +28,7 @@ export function pageMediaFetch(contents: Pick<WebContents, 'isDestroyed' | 'getU
       };
     })()`);
     if (!info) {
-      if (blob) throw new Error('播放器使用动态媒体流，未找到可直接读取的完整视频');
+      if (blob) throw new UnreadableBlob('播放器未提供可读取的完整音画，请打开原作确认播放后重试');
       throw new RestrictedPlayback('作品页无法读取视频，请打开原作确认可播放后重试');
     }
     if (!info.readable) return new Response(null, { status: info.status });
