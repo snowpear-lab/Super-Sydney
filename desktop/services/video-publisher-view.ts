@@ -19,7 +19,8 @@ import { listXhsAccounts } from './xhs-store';
 import { xhsPartitionName } from './xhs-view';
 import { isPlatformUrl, type VideoPublisherConfig, VideoPlatformRegistry } from './video-platforms';
 import { videoSearchScript, type SearchAttempt } from './video-search';
-import type { CollectionPage } from './video-collection-dom';
+import { matchesSelectedWork, type CollectionPage } from './video-collection-dom';
+import { bindDouyinPickerNavigation } from './video-picker-navigation';
 
 const PAGE_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 240_000;
@@ -371,6 +372,9 @@ export class VideoPublisherView {
     const current: PlatformView = { view, loading: false, error: '', started: false, navigation: 0 };
     const changed = () => { if (this.currentPlatform === platform) this.notify(platform); };
     const contents = view.webContents;
+    const captureDetail = this.scope === 'video-collect' && platform === 'douyin'
+      ? bindDouyinPickerNavigation(contents, () => this.attachedPlatform === platform && !!this.picker?.state(platform))
+      : undefined;
     if (this.scope === 'video-collect') {
       contents.on('dom-ready', () => this.refreshPicker(platform));
       contents.ipc.on('video-picker:toggle', (event, card: Partial<VideoCollectionAnchor>) => {
@@ -380,6 +384,7 @@ export class VideoPublisherView {
       });
     }
     contents.setWindowOpenHandler(({ url }) => {
+      if (captureDetail?.(url)) return { action: 'deny' };
       if (isPlatformUrl(config, url)) void this.load(current, url);
       else if (config.builtin && this.scope === 'video-publish' && /^https?:\/\//.test(url)) void openUrl(url);
       return { action: 'deny' };
@@ -566,6 +571,15 @@ export class VideoPublisherView {
 
   async inspectCollection(platform: string, url: string, ready: string, script: string, timeout: number,
     consume: (finalUrl: string, data: CollectionPage, readBlob: (url: string) => Promise<Response>) => Promise<void>): Promise<void> {
+    const live = platform === 'douyin' ? this.liveContents(platform) : null;
+    const page = live?.getURL();
+    if (live && page && matchesSelectedWork(this.config(platform), url, page)) {
+      const data: CollectionPage | null = await live.executeJavaScriptInIsolatedWorld(1025, [{ code: script }]).catch(() => null);
+      if (data && !live.isDestroyed() && live.getURL() === page &&
+          (data.barrier || data.mediaError || (data.copyText && data.media?.some(source => source.startsWith('https:'))))) {
+        return consume(page, data, media => readVideoBlob(live, page, media));
+      }
+    }
     return this.inspectPage<CollectionPage, void>(platform, url, ready, script, timeout,
       (finalUrl, data, contents) => consume(finalUrl, data, media => readVideoBlob(contents, finalUrl, media)));
   }

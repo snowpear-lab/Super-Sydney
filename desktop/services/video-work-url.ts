@@ -8,6 +8,19 @@ export function isPlatformUrl(config: { hosts: string[] }, value: string): boole
   }
 }
 
+export function douyinVideoId(value: string, base?: string): string {
+  try {
+    const url = new URL(value, base);
+    if (!isPlatformUrl({ hosts: ['douyin.com'] }, url.href)) return '';
+    if (/^\/(?:login|passport|signin|sso|auth|captcha|verify|security|sec_verify)(?:\/|$)/i.test(url.pathname)) return '';
+    const modal = url.searchParams.get('modal_id')?.match(/^\d{1,20}$/)?.[0];
+    const video = url.pathname.match(/^\/video\/(\d{1,20})\/?$/)?.[1];
+    return modal && video && modal !== video ? '' : modal || video || '';
+  } catch {
+    return '';
+  }
+}
+
 export function workKey(platform: string, value: string): string {
   const url = new URL(value);
   let id = '';

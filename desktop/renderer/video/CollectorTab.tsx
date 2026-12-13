@@ -125,8 +125,8 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
         {progress.segments && (progress.segments.completed === progress.segments.total
           ? ' · 正在合并视频' : ` · 分片 ${progress.segments.completed}/${progress.segments.total}`)} · {progress.title}
       </span>}
-      {pane === 'web' && <span role="status">{busy === 'search' ? '正在各平台的搜索框中输入关键词' :
-        picking ? '点击视频卡片上的「＋ 锚定」来选择，重复点击可取消。' : '打开搜索结果后，点击「选择视频」逐条锚定。'}</span>}
+      {pane === 'web' && !progress && <span role="status">{busy === 'search' ? '正在各平台的搜索框中输入关键词' :
+        picking ? '点「＋ 锚定」选片，再点可取消。选好后直接下载视频和文案。' : '打开搜索结果后，点击「选择视频」逐条锚定。'}</span>}
     </div>
 
     <div hidden={pane !== 'web'}>
@@ -155,15 +155,21 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
             <button type="button" className="button button-quiet button-small" disabled={Boolean(busy)} onClick={() => go('home')}>首页</button>
             <button type="button" className="button button-quiet button-small"
               disabled={Boolean(busy) || !query.trim()} onClick={() => search([platform])}>只搜当前平台</button>
-            <span className="collector-page-title" title={viewState?.url}>{viewState?.loading ? '正在载入…' : viewState?.title || active?.label}</span>
+            <span className="collector-page-title" title={progress?.title || viewState?.url}>
+              {progress ? progress.title : viewState?.loading ? '正在载入…' : viewState?.title || active?.label}
+            </span>
             <button type="button" className="button button-secondary button-small" aria-expanded={showExpanded}
               ref={expandButtonRef} onClick={() => setExpanded(!showExpanded)}>
               <Icon name={showExpanded ? 'x' : 'window'} size={14} />{showExpanded ? '收起网页' : '展开网页'}
             </button>
             <button type="button" className="button button-secondary button-small" disabled={Boolean(busy) || !active}
               aria-pressed={picking} onClick={() => void run('picker', () => enablePicker(!picking))}>{picking ? '退出选片' : '选择视频'}</button>
-            <button type="button" className="button button-primary button-small" disabled={Boolean(busy) || !anchors.length}
+            <button type="button" className="button button-secondary button-small" disabled={Boolean(busy) || !anchors.length}
               onClick={() => switchPane('anchors')} aria-live="polite">核对已选 {anchors.length}</button>
+            <button type="button" className="button button-primary button-small" disabled={Boolean(busy) || !anchors.length}
+              title="将已选作品的视频和可读取的文案保存到本机下载目录" onClick={collect} aria-live="polite">
+              {busy === 'collect' ? `正在下载 ${progress?.index ?? 1}/${progress?.total ?? anchors.length}` : '下载视频和文案'}
+            </button>
           </div>
           {searchError && <div className="site-error collector-warning" role="alert">
             <span>{active?.label} · {searchError}</span>

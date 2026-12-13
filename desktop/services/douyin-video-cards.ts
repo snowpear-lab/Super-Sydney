@@ -1,9 +1,9 @@
-import { isPlatformUrl } from './video-work-url.ts';
+import { douyinVideoId } from './video-work-url.ts';
 
-const videoIds = ['data-aweme-id', 'data-video-id', 'data-modal-id', 'data-awemeid', 'data-videoid'];
-const cardIds = ['id', 'data-id', 'data-item-id', 'data-itemid'];
+const videoIds = ['data-aweme-id', 'data-video-id', 'data-modal-id', 'data-awemeid', 'data-videoid', 'data-e2e-aweme-id', 'data-e2e-video-id'];
+const cardIds = ['id', 'data-id', 'data-item-id', 'data-itemid', 'data-vid', 'data-e2e-vid'];
 const linkAttributes = ['href', 'data-href', 'data-url'];
-export const douyinCardAttributes = [...videoIds, ...cardIds, ...linkAttributes, 'data-e2e'];
+export const douyinCardAttributes = [...videoIds, ...cardIds, ...linkAttributes, 'data-e2e', 'src', 'poster'];
 
 const listItem = 'li, article, [role="listitem"]';
 const cardSelector = '[data-e2e="search-card-item"], [data-e2e="search-video-card"], .video-card, .video-list-item';
@@ -16,17 +16,6 @@ const videoIdentity = [
 const duration = /^(?:([\d,.]+[万亿wW]?)\s*)?(?:\d{1,2}:)?\d{2}:[0-5]\d$/;
 const count = /^[\d,.]+(?:万|亿|[wW])?$/;
 
-export function douyinVideoId(value: string): string {
-  try {
-    const url = new URL(value, location.href);
-    if (!isPlatformUrl({ hosts: ['douyin.com'] }, url.href)) return '';
-    return url.searchParams.get('modal_id')?.match(/^\d+$/)?.[0] ||
-      url.pathname.match(/^\/video\/(\d+)\/?$/)?.[1] || '';
-  } catch {
-    return '';
-  }
-}
-
 function cardId(element: HTMLElement): string {
   for (const name of cardIds) {
     const id = element.getAttribute(name)?.match(/^(?:(?:aweme|video|item|search[-_]card[-_]item|waterfall[-_]item)[_-])?(\d{15,20})$/i)?.[1];
@@ -35,21 +24,19 @@ function cardId(element: HTMLElement): string {
   return '';
 }
 
-function identify(card: HTMLElement, marker: HTMLElement | null): string {
-  const links = new Set<string>();
+export function douyinCardId(card: HTMLElement, marker: HTMLElement | null): string {
   const ids = new Set<string>();
   for (const element of [card, ...card.querySelectorAll(videoIdentity)]) {
     for (const name of linkAttributes) {
       const value = element.getAttribute(name);
-      const id = value && douyinVideoId(value);
-      if (id) links.add(id);
+      const id = value && douyinVideoId(value, document.baseURI);
+      if (id) ids.add(id);
     }
     for (const name of videoIds) {
       const id = element.getAttribute(name);
       if (id && /^\d{1,20}$/.test(id)) ids.add(id);
     }
   }
-  if (links.size) return links.size === 1 ? [...links][0] : '';
   if (ids.size) return ids.size === 1 ? [...ids][0] : '';
   for (let node = marker; node; node = node.parentElement) {
     const id = cardId(node);
@@ -97,7 +84,7 @@ export function* douyinSearchCards(root: ParentNode, allowed: (element: HTMLElem
     const image = surface.querySelector<HTMLElement>(cover);
     const timedCover = timing && (image || (lines.some(line => line.startsWith('@')) ? surface : null));
     const evidence = marker || timedCover;
-    const id = identify(surface, evidence);
+    const id = douyinCardId(surface, evidence);
     if (!id && !evidence) continue;
     const description = surface.querySelector<HTMLElement>('[data-e2e="video-desc"], [data-e2e="search-card-title"], h2, h3, .title')?.innerText.trim();
     const link = surface.matches('a') ? surface : surface.querySelector<HTMLElement>('a[href*="/video/"], a[href*="modal_id="]');

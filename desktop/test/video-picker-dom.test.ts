@@ -7,17 +7,43 @@ import os from 'node:os';
 import path from 'node:path';
 import { build } from 'vite';
 
-test('选片器从渲染后的搜索卡片锚定作品，跟随页面更新并在验证时停止', async context => {
+test('从无链接搜索卡片直接锚定、取消和下载，遇到验证或页面切换停止', async context => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sydney-picker-'));
   context.after(() => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 3 }));
   await build({
     configFile: false, logLevel: 'error',
     build: {
-      outDir: directory,
-      lib: { entry: path.resolve('desktop/video-picker.ts'), formats: ['cjs'], fileName: () => 'picker.cjs' },
+      outDir: path.join(directory, 'preload'),
+      lib: {
+        entry: { 'video-picker': path.resolve('desktop/video-picker.ts'), preload: path.resolve('desktop/preload.ts') },
+        formats: ['cjs'], fileName: (_format, name) => `${name}.js`
+      },
       rollupOptions: { external: ['electron'] }
     }
   });
+  await build({
+    configFile: false, logLevel: 'error',
+    build: {
+      outDir: path.join(directory, 'main'), ssr: true,
+      rollupOptions: {
+        input: ['desktop/services/video-picker-navigation.ts', 'desktop/services/video-publisher-view.ts',
+          'desktop/services/video-platforms.ts', 'desktop/ipc/video-collector.ts'],
+        external: ['electron'],
+        output: { format: 'cjs', entryFileNames: '[name].cjs', chunkFileNames: '[name]-[hash].cjs' }
+      }
+    }
+  });
+  await build({
+    configFile: false, logLevel: 'error', define: { 'process.env.NODE_ENV': '"production"' },
+    build: {
+      outDir: path.join(directory, 'renderer'),
+      lib: { entry: path.resolve('desktop/test/video-collector-renderer.tsx'), formats: ['iife'], name: 'Collector', fileName: () => 'index.js' }
+    }
+  });
+  const sample = spawnSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=blue:s=64x64:r=5',
+    '-t', '1', '-c:v', 'mpeg4', '-movflags', '+faststart', path.join(directory, 'sample.mp4')], { windowsHide: true });
+  if (sample.error?.message.includes('ENOENT')) context.diagnostic('未安装 FFmpeg，跳过 MP4 文件写入检查');
+  else assert.equal(sample.status, 0, sample.stderr?.toString());
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const electron = createRequire(import.meta.url)('electron');

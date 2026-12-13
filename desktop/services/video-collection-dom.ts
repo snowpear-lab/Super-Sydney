@@ -33,6 +33,13 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
   };
   const active = all('[data-e2e="feed-active-video"], [role="dialog"], .note-container').find(element =>
     inFrame(element) && element.querySelector('video'));
+  if (platform === 'douyin' && /^\/search(?:\/|$)/.test(location.pathname) && !active) return { media: [] };
+  if (platform === 'douyin' && active) {
+    const id = active.getAttribute('data-aweme-id') || active.getAttribute('data-video-id');
+    if (id && /^\d+$/.test(id) && identify(platform, `https://www.douyin.com/video/${id}`) !== identify(platform, location.href)) {
+      return { media: [], mediaError: '播放器与所选作品不一致，请重新打开原作' };
+    }
+  }
   const videos = all<HTMLVideoElement>('video').filter(inFrame).filter(element => !active || active.contains(element))
     .sort((left, right) => right.clientWidth * right.clientHeight - left.clientWidth * left.clientHeight);
   const video = videos[0];

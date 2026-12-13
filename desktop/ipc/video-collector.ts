@@ -62,10 +62,15 @@ export function registerVideoCollectorIpc(
     changed();
   });
   ipcMain.handle('video-collect:run', async (_event, ids: string[]) => {
-    const items = await collector.collect(ids, progress => ctx.window()?.webContents.send('video-collect:progress', progress));
-    collector.remove(items.filter(item => item.status === 'collected').map(item => item.id));
-    changed();
-    return items;
+    const task = collector.collect(ids, progress => ctx.window()?.webContents.send('video-collect:progress', progress));
+    view.refreshPicker();
+    try {
+      const items = await task;
+      collector.remove(items.filter(item => item.status === 'collected').map(item => item.id));
+      return items;
+    } finally {
+      changed();
+    }
   });
   ipcMain.handle('video-collect:list', () => collector.list());
   ipcMain.handle('video-collect:reveal', (_event, id: string) => shell.showItemInFolder(collector.videoPath(id)));
