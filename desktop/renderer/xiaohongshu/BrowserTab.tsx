@@ -112,6 +112,6 @@ export function BrowserTab({ ctx, overlay, publishNonce = 0, onNotes, onProfile 
     <div ref={stageRef} className="site-stage xhs-stage">
       <p className="site-stage-hint">{overlay ? '有弹窗打开时，小红书窗口先收起来。' : '正在打开小红书…'}</p>
     </div>
-    <p className="ww-muted">登录在窗口里由你自己完成，每个账号各有一份独立的登录状态（当前：{ctx.account.name}），切换账号不用退出重登；应用不读取账号密码。「读取」只读当前已经显示的内容，不会自动滚动或翻页；频繁读取可能触发平台风控，请像正常浏览一样使用。</p>
+    <p className="ww-muted">登录在窗口里由你自己完成，每个账号各有一份独立的登录状态（当前：{ctx.account.name}），切换账号不用退出重登；应用不读取账号密码。自动化助手只在你发起操作时读取已渲染的页面，发布按钮仍需你手动确认；「读取」不会自动滚动或翻页，频繁读取可能触发平台风控，请像正常浏览一样使用。</p>
   </div>;
 }

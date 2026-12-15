@@ -268,6 +268,18 @@ export class VideoPublisherView {
     return this.state(key);
   }
 
+  automationContents(platform: unknown = this.currentPlatform): WebContents {
+    const key = this.requirePlatform(platform);
+    const contents = this.liveContents(key);
+    if (!this.wanted || this.attachedPlatform !== key || !contents) {
+      throw new Error('请先打开当前视频平台页面并等待加载完成');
+    }
+    if (!contents.isLoadingMainFrame() && !isPlatformUrl(this.config(key), contents.getURL())) {
+      throw new Error(`当前页面不属于${this.config(key).label}，无法继续自动操作`);
+    }
+    return contents;
+  }
+
   openExternal(platform: unknown): void {
     const key = this.requireCurrent(platform);
     const target = this.liveContents(key)?.getURL() || this.config(key).creator;

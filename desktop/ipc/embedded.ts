@@ -24,11 +24,14 @@ export function registerEmbeddedIpc(ctx: AppContext, siteView: SiteView, xhsView
   const globalAutomations = new Map<string, RichdeepAutomation>();
   const stopGlobal = () => { for (const item of globalAutomations.values()) item.stop(); runningTarget = ''; };
   const target = () => resolveAssistantTarget(activeView, siteView.state().visible,
-    view('wechatMp').state().visible || xhsView.state().visible || videoViews.some(item => item.state().visible));
+    activeView === 'wewrite' && view('wechatMp').state().visible ? 'wechatMp' :
+      activeView === 'xiaohongshu' && xhsView.state().visible ? 'xhs' :
+        activeView === 'video' && videoViews[0]?.state().visible ? 'video-publish' :
+          activeView === 'video' && videoViews[1]?.state().visible ? 'video-collect' : '');
   const getAutomation = (key: string) => {
     let instance = globalAutomations.get(key);
     if (!instance) {
-      const source = key === 'site' ? siteView : key.startsWith('app:')
+      const source = key === 'site' ? siteView : key === 'xhs' ? xhsView : key === 'video-publish' ? videoViews[0] : key === 'video-collect' ? videoViews[1] : key.startsWith('app:')
         ? { automationContents: () => {
           if (target() !== key) throw new Error('页面已切换，请重新开始');
           const win = ctx.window();
@@ -62,7 +65,7 @@ export function registerEmbeddedIpc(ctx: AppContext, siteView: SiteView, xhsView
     try {
       const key = target();
       const labels: Record<string, string> = { today: '今日工作', review: '待确认', evolve: '自我进化', links: '链接收藏', wewrite: '公众号', video: '视频工作台', xiaohongshu: '小红书', ops: '运营中控', xianyu: '闲鱼', site16688: '16688', heroSms: '接码', site: 'AI 代充', richdeep: 'RichDeep', settings: '设置' };
-      return key === 'site' ? 'AI 代充站点' : key.startsWith('app:') ? `${labels[activeView] || '应用'}页面` : embeddedSite(key).label;
+      return key === 'site' ? 'AI 代充站点' : key === 'xhs' ? '小红书页面' : key === 'video-publish' ? '视频分发页面' : key === 'video-collect' ? '视频采集页面' : key.startsWith('app:') ? `${labels[activeView] || '应用'}页面` : embeddedSite(key).label;
     } catch { return '当前模块暂不支持自动操作'; }
   });
   ipcMain.handle('assistant:step', async (_event, task: unknown, history: unknown) => {

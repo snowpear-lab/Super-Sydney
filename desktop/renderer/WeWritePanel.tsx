@@ -82,6 +82,6 @@ export default function WeWritePanel({ notify, overlay }: { notify: (message: st
     {visited.includes('config') && <KeepAlive show={tab === 'config'}><ProfileConfig profileId={profileId} notify={notify} onSaved={(next, activate) => applyTaxonomy(next, activate)} /></KeepAlive>}
     {/* 不随资料切换重建：后台登录的是哪个公众号由页面里的扫码决定，与当前资料无关。 */}
     {visited.includes('mp') && <KeepAlive show={tab === 'mp'}><EmbeddedSitePanel key="wechatMp" siteKey="wechatMp" label="公众号后台" overlay={overlay || tab !== 'mp'} covered={overlay}
-      privacy="页面由微信公众平台提供，登录请在页面里扫码完成；应用不读它的 cookie，也不往页面里注入脚本，发表、群发都由你在页面里自己操作。" /></KeepAlive>}
+      privacy="页面由微信公众平台提供，登录请在页面里扫码完成；自动化助手只在你发起操作时读取已渲染的页面并辅助填写，应用不读取 cookie、密码或站点内部接口，发表、群发仍由你手动确认。" /></KeepAlive>}
   </section>;
 }

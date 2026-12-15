@@ -199,6 +199,17 @@ export class XhsView {
     return this.state();
   }
 
+  automationContents(): WebContents {
+    const contents = this.liveContents();
+    if (!this.wanted || !this.attachedId || this.attachedId !== this.accountId || !contents) {
+      throw new Error('请先打开小红书页面并等待加载完成');
+    }
+    if (!contents.isLoadingMainFrame() && !isXhsHost(contents.getURL())) {
+      throw new Error('当前页面不属于小红书，无法继续自动操作');
+    }
+    return contents;
+  }
+
   async read(): Promise<XhsPageRead> {
     const contents = this.liveContents();
     if (!contents || !contents.getURL()) throw new Error('小红书窗口还没打开页面');
