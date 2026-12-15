@@ -19,7 +19,7 @@ import { listXhsAccounts } from './xhs-store';
 import { xhsPartitionName, xhsSearchUrl } from './xhs-view';
 import { isPlatformUrl, type VideoPublisherConfig, VideoPlatformRegistry } from './video-platforms';
 import { pageBarrier, videoSearchScript, type SearchAttempt } from './video-search';
-import { matchesSelectedWork, videoDetailScripts, type CollectionPage } from './video-collection-dom';
+import { matchesSelectedWork, PLAYER_CDNS, videoDetailScripts, type CollectionPage } from './video-collection-dom';
 import { workKey } from './video-work-url';
 import type { MediaFetch } from './video-collection-hls';
 import { pageMediaFetch } from './video-collection-page';
@@ -662,7 +662,7 @@ export class VideoPublisherView {
     consume: (finalUrl: string, data: CollectionPage, fetchMedia: MediaFetch) => Promise<void>, fresh = false): Promise<void> {
     const read = (finalUrl: string, data: CollectionPage, contents: WebContents) => {
       const fetchFromPage = pageMediaFetch(contents, finalUrl);
-      return consume(finalUrl, data, (media, options) => platform === 'douyin' || platform === 'xiaohongshu' || media.startsWith('blob:')
+      return consume(finalUrl, data, (media, options) => PLAYER_CDNS.has(platform) || media.startsWith('blob:')
         ? fetchFromPage(media, options) : net.fetch(media, options));
     };
     const live = platform === 'douyin' || platform === 'xiaohongshu' ? this.liveContents(platform) : null;

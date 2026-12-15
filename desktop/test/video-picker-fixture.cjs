@@ -203,6 +203,34 @@ async function verify() {
   window.destroy();
 }
 
+function splitPlayer(picture, sound) {
+  return `<video width="500" height="320" autoplay muted></video>
+    <script>
+      const source = new MediaSource();
+      document.querySelector('video').src = URL.createObjectURL(source);
+      source.addEventListener('sourceopen', async () => {
+        const audio = source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+        const video = source.addSourceBuffer('video/mp4; codecs="avc1.42C01E"');
+        for (const [url, buffer] of [['${sound}', audio], ['${picture}', video]]) {
+          const bytes = await (await fetch(url)).arrayBuffer();
+          const done = new Promise(resolve => buffer.addEventListener('updateend', resolve, { once: true }));
+          buffer.appendBuffer(bytes);
+          await done;
+        }
+        source.endOfStream();
+      }, { once: true });
+    </script>`;
+}
+
+function verifySplitFile(file) {
+  const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries',
+    'stream=codec_type,width,height:format=duration', '-of', 'json', file], { encoding: 'utf8' }));
+  assert.deepEqual(probe.streams.map(stream => stream.codec_type), ['video', 'audio']);
+  assert.equal(probe.streams[0].width, 160);
+  assert.ok(Math.abs(Number(probe.format.duration) - 2) < 0.1);
+  assert.ok(!fs.readdirSync(path.dirname(file)).some(name => name.includes('.part')));
+}
+
 async function verifyDownload(directory) {
   const timeout = setTimeout(() => {
     console.error('采集窗口测试超时', inspected, requested, view.state());
@@ -256,23 +284,8 @@ async function verifyDownload(directory) {
     inspected.push(request.url);
     const page = request.url === splitPage ? `
       <main class="video_7461234567890123483" data-e2e="player-container">
-        <video width="500" height="320" autoplay muted></video><h1>分轨作品</h1>
-      </main>
-      <script>
-        const source = new MediaSource();
-        document.querySelector('video').src = URL.createObjectURL(source);
-        source.addEventListener('sourceopen', async () => {
-          const audio = source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
-          const video = source.addSourceBuffer('video/mp4; codecs="avc1.42C01E"');
-          for (const [url, buffer] of [['${sound}', audio], ['${picture}', video]]) {
-            const bytes = await (await fetch(url)).arrayBuffer();
-            const done = new Promise(resolve => buffer.addEventListener('updateend', resolve, { once: true }));
-            buffer.appendBuffer(bytes);
-            await done;
-          }
-          source.endOfStream();
-        }, { once: true });
-      </script>` : request.url === search ? `
+        ${splitPlayer(picture, sound)}<h1>分轨作品</h1>
+      </main>` : request.url === search ? `
       <style>body{display:flex}</style>
       <article style="width:240px;height:300px" onclick="window.open('${source}', '_blank')">
         <img style="width:240px;height:165px;display:block"><div>01:23</div><div>从卡片直接下载</div><div>@ 作者</div>
@@ -413,12 +426,7 @@ async function verifyDownload(directory) {
       assert.equal(split.status, 'collected', `${split.error} ${JSON.stringify(requested)}`);
       assert.deepEqual(requested.slice(4), [sound, picture, sound, picture]);
       assert.deepEqual(detached, []);
-      const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries',
-        'stream=codec_type,width,height:format=duration', '-of', 'json', split.videoPath], { encoding: 'utf8' }));
-      assert.deepEqual(probe.streams.map(stream => stream.codec_type), ['video', 'audio']);
-      assert.equal(probe.streams[0].width, 160);
-      assert.ok(Math.abs(Number(probe.format.duration) - 2) < 0.1);
-      assert.ok(!fs.readdirSync(path.dirname(split.videoPath)).some(file => file.includes('.part')));
+      verifySplitFile(split.videoPath);
       const { remuxCollectedVideo } = require(path.join(directory, 'main/video-render.cjs'));
       const input = path.join(directory, 'picture.mp4');
       const rejected = path.join(directory, 'wrong.mp4');
@@ -468,15 +476,27 @@ async function verifySearch(registry, view, window, evaluate, activate, sample) 
     shipinhao: '<div class="login-modal">扫码登录</div>'
   };
   const visits = [];
+  const picture = 'https://video.bilivideo.com/123-1-30032.m4s';
+  const sound = 'https://audio.bilivideo.cn/123-1-30280.m4s';
+  const tracks = [];
   const partitions = registry.list().map(config => {
     view.resetPlatform(config.id);
     const partition = session.fromPartition(config.partition);
     partition.protocol.handle('https', request => {
       const url = new URL(request.url);
       const html = body => new Response(`<!doctype html><meta charset="utf-8">${body}`, { headers: { 'content-type': 'text/html' } });
+      if (config.id === 'bilibili' && [sound, picture].includes(request.url)) {
+        tracks.push(request.url);
+        const headers = { 'access-control-allow-origin': 'https://www.bilibili.com', 'content-type': 'application/octet-stream' };
+        if (request.referrer !== config.home || tracks.length === 3) return new Response(null, { status: 403, headers });
+        const file = path.join(path.dirname(sample), request.url === sound ? 'sound.mp4' : 'picture.mp4');
+        return new Response(fs.readFileSync(file), { headers });
+      }
       if (url.pathname === '/sample.mp4') return new Response(fs.readFileSync(sample), { headers: { 'content-type': 'video/mp4' } });
       if (request.url !== config.home) {
         visits.push(url.pathname);
+        if (url.pathname === '/video/BV123') return html(`<meta property="og:video" content="https://player.bilibili.com/player.html">
+          <main id="bilibili-player">${splitPlayer(picture, sound)}</main><div id="v_desc"><span class="desc-info-text">分轨简介</span></div>`);
         return html(`<main><video width="400" height="230" preload="none" src="/sample.mp4"></video><div class="video-desc">海边文案</div><p id="detail-desc">海边文案</p></main>`);
       }
       if (config.id === 'shipinhao') return html(pages.shipinhao);
@@ -505,6 +525,7 @@ async function verifySearch(registry, view, window, evaluate, activate, sample) 
     assert.match(await evaluate('document.body.innerText'), /请先在平台网页中登录/);
     const rows = await table();
     assert.match(rows[0], /海边拍摄指南[\s\S]*235,000[\s\S]*8,900/);
+    const biliId = await evaluate(`document.querySelector('.collector-table tbody input').id.slice('result-'.length)`);
     assert.doesNotMatch(rows[0], /998/);
     assert.match(rows[1], /夏日海边取景技巧[\s\S]*12,628[\s\S]*12,000/);
     assert.match(rows[2], /日落时分的海边[\s\S]*1,551/);
@@ -528,6 +549,21 @@ async function verifySearch(registry, view, window, evaluate, activate, sample) 
       assert.deepEqual(visits, ['/video/7461234567890123490', '/search_result/sea']);
       const saved = await evaluate('window.sydney.listVideoCollection()');
       assert.deepEqual(saved.slice(0, 2).map(item => item.status), ['collected', 'collected']);
+
+      const beforeBili = visits.length;
+      const [failed] = await evaluate(`window.sydney.collectVideoResults(['${biliId}'])`);
+      assert.equal(failed.status, 'video-unavailable', failed.error);
+      assert.match(failed.error, /HTTP 403/);
+      assert.deepEqual(tracks, [sound, picture, sound]);
+      assert.equal(failed.videoPath, '');
+      assert.equal(fs.readFileSync(failed.copyPath, 'utf8'), '分轨简介\n');
+      const [retried] = await evaluate(`window.sydney.retryVideoCollection('${biliId}')`);
+      assert.equal(retried.status, 'collected', retried.error);
+      assert.equal(retried.copyPath, failed.copyPath);
+      assert.equal(retried.videoPath.replace(/\.mp4$/, '.txt'), failed.copyPath);
+      assert.deepEqual(tracks.slice(3), [sound, picture, sound, picture]);
+      assert.deepEqual(visits.slice(beforeBili), ['/video/BV123', '/video/BV123']);
+      verifySplitFile(retried.videoPath);
     }
   } finally {
     for (const partition of partitions) partition.protocol.unhandle('https');

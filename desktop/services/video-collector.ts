@@ -12,7 +12,7 @@ import {
   type MediaFetch, type RemuxPlayback
 } from './video-collection-hls.ts';
 import {
-  cleanText, douyinTitleText, matchesSelectedWork, videoAnchor, videoDetailScripts, type CollectionPage, type PlayerMedia
+  cleanText, douyinTitleText, matchesSelectedWork, PLAYER_CDNS, videoAnchor, videoDetailScripts, type CollectionPage, type PlayerMedia
 } from './video-collection-dom.ts';
 
 type CollectionBrowser = {
@@ -21,11 +21,9 @@ type CollectionBrowser = {
     consume: (finalUrl: string, data: CollectionPage, fetchMedia: MediaFetch) => Promise<void>, fresh?: boolean): Promise<void>;
 };
 
-const MEDIA_HOSTS = new Map([
-  ['douyin', ['douyinvod.com', 'douyincdn.com', 'bytecdn.cn']],
-  ['shipinhao', ['finder.video.qq.com', 'video.qq.com']],
-  ['xiaohongshu', ['xhscdn.com']],
-  ['bilibili', ['bilivideo.cn', 'bilivideo.com']]
+const EXTRA_MEDIA_HOSTS = new Map([
+  ['douyin', ['douyincdn.com', 'bytecdn.cn']],
+  ['shipinhao', ['finder.video.qq.com', 'video.qq.com']]
 ]);
 
 function mediaUrls(hosts: string[], media: unknown, source: string): string[] {
@@ -110,9 +108,9 @@ type PlaybackOptions = {
 async function savePlayerMedia(player: PlayerMedia, temporary: string, fetchMedia: MediaFetch, signal: AbortSignal,
   { hosts, remux, progress }: PlaybackOptions) {
   const { urls, seconds, width, height } = player;
-  const cdn = hosts.includes('xhscdn.com') ? 'xhscdn.com' : 'douyinvod.com';
-  if (!remux || !hosts.includes(cdn) || !urls.length || urls.length > 2 || (cdn === 'douyinvod.com' && urls.length !== 2) ||
-      urls.some(url => !isPlaybackUrl([cdn], url)) ||
+  const cdns = [...PLAYER_CDNS.values()].flat().filter(domain => hosts.includes(domain));
+  const single = cdns.includes('xhscdn.com') && urls.length === 1;
+  if (!remux || (!single && urls.length !== 2) || urls.some(url => !isPlaybackUrl(cdns, url)) ||
       !Number.isFinite(seconds) || seconds <= 0 || !Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
     throw new Error('未能确认当前作品的音视频来源');
   }
@@ -422,10 +420,11 @@ export class VideoCollector {
           }
           if (!item.videoPath) {
             let reason = cleanText(data.mediaError, 120) || '未找到可读取的播放源，可以打开原作核对后重试';
-            const hosts = [...config.hosts, ...(MEDIA_HOSTS.get(config.id) ?? [])];
+            const playerHosts = PLAYER_CDNS.get(config.id);
+            const hosts = [...config.hosts, ...(playerHosts ?? []), ...(EXTRA_MEDIA_HOSTS.get(config.id) ?? [])];
+            const playerMedia = playerHosts ? data.playerMedia : undefined;
             for (const url of data.mediaError ? [] : mediaUrls(hosts, data.media, finalUrl)) {
               try {
-                const playerMedia = config.id === 'douyin' || config.id === 'xiaohongshu' ? data.playerMedia : undefined;
                 item.videoPath = await saveCollectionVideo(url, base, fetchMedia, { hosts, remux: this.remux, progress, playerMedia });
                 break;
               } catch (error) {

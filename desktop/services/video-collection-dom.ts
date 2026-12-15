@@ -5,6 +5,12 @@ import { pageBarrier } from './video-search.ts';
 
 export type PlayerMedia = { urls: string[]; seconds: number; width: number; height: number };
 
+export const PLAYER_CDNS = new Map([
+  ['douyin', ['douyinvod.com']],
+  ['xiaohongshu', ['xhscdn.com']],
+  ['bilibili', ['bilivideo.cn', 'bilivideo.com']]
+]);
+
 export type CollectionPage = {
   barrier?: string;
   noteType?: 'image' | 'video';
@@ -18,7 +24,10 @@ export type CollectionPage = {
   playerPending?: boolean;
 };
 
-function readDetail(check: typeof pageBarrier, identify: typeof workKey, platform: string, checkNote: boolean): CollectionPage {
+function readDetail(check: typeof pageBarrier, identify: typeof workKey, platform: string, checkNote: boolean, playerCdns: string[]): CollectionPage {
+  const bili = platform === 'bilibili';
+  const xhs = platform === 'xiaohongshu';
+  const dynamicPlayer = playerCdns.length > 0;
   const roots: ParentNode[] = [document];
   for (const app of document.querySelectorAll('wujie-app')) if (app.shadowRoot) roots.unshift(app.shadowRoot);
   const visible = (element: Element) => {
@@ -43,7 +52,7 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
   if (platform === 'douyin' && /^\/search(?:\/|$)/.test(location.pathname) && !active) return { media: [] };
   const videos = all<HTMLVideoElement>('video').filter(inFrame).filter(element => !active || active.contains(element))
     .filter(element => {
-      if (platform !== 'douyin' && platform !== 'xiaohongshu') return true;
+      if (!dynamicPlayer) return true;
       const rect = element.getBoundingClientRect();
       return rect.width >= 64 && rect.height >= 64 && !element.closest('header, [data-e2e="header-ui"]');
     })
@@ -63,10 +72,11 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
       }
       if (container === player && location.pathname.replace(/\/$/, '') === `/video/${id}`) confirmedPlayer = true;
     }
-  } else if (platform === 'xiaohongshu') {
+  } else if (xhs || bili) {
+    if (bili && !/(^|\.)bilibili\.com$/.test(location.hostname)) return { media: [] };
     if (!identify(platform, location.href, true)) return { media: [] };
     confirmedPlayer = videos.length === 1;
-    if (checkNote) {
+    if (xhs && checkNote) {
       if (confirmedPlayer) return { noteType: 'video' };
       const gallery = all('.note-container .swiper-wrapper img, .note-container .image-container img, [class*="note-detail"] .swiper-slide img');
       if (!video && gallery.some(inFrame) && performance.now() > 1200) return { noteType: 'image' };
@@ -84,9 +94,13 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
     if (typeof value !== 'string' || !value.trim() || value.length > 8192) return '';
     try { return new URL(value, document.baseURI).href; } catch { return ''; }
   };
-  const sameWork = (value: unknown) => {
+  const sameWork = (value: unknown, allowSeries = false) => {
     const url = absolute(value);
-    return Boolean(url) && new URL(url).hostname === location.hostname && identify(platform, url) === identify(platform, location.href);
+    if (!url) return false;
+    const target = new URL(url);
+    const current = new URL(location.href);
+    if (allowSeries && !target.searchParams.has('p')) current.searchParams.delete('p');
+    return target.hostname === location.hostname && identify(platform, url) === identify(platform, current.href);
   };
   const meta = (name: string) => document.head?.querySelector<HTMLMetaElement>(
     `meta[property="${name}"], meta[name="${name}"]`)?.content.trim() || '';
@@ -110,6 +124,7 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
   }
   const description = structured.find(entry => sameWork(entry.url)) || (structured.length === 1 ? structured[0] : undefined);
   const mediaError = video?.mediaKeys || video?.matches('[controlslist~="nodownload" i]') ? '作品限制保存，已停止抓取视频' : '';
+  const localBlob = video?.currentSrc?.startsWith(`blob:${location.origin}/`);
   const sources = new Set<string>();
   const add = (value: unknown) => {
     const url = absolute(value);
@@ -122,35 +137,33 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
         for (const attr of ['src', 'data-src', 'data-video-src', 'data-hls-src']) add(source.getAttribute(attr));
       }
     }
-    if (metadataAllowed) {
+    if (metadataAllowed && !(bili && localBlob)) {
       add(description?.contentUrl);
       for (const name of ['og:video:secure_url', 'og:video:url', 'og:video', 'twitter:player:stream']) add(meta(name));
     }
   }
   let playerMedia: PlayerMedia | undefined;
-  const dynamicPlayer = platform === 'douyin' || platform === 'xiaohongshu';
-  const blobPlayer = dynamicPlayer && confirmedPlayer && metadataAllowed && videos.length === 1 && !mediaError && sources.size === 1 &&
-    video.currentSrc?.startsWith(`blob:${location.origin}/`);
+  const blobPlayer = localBlob && confirmedPlayer && videos.length === 1 && !mediaError &&
+    sources.size === 1 && (metadataAllowed || (bili && sameWork(pageUrl, true)));
   if (blobPlayer && video.readyState >= 2 &&
       Number.isFinite(video.duration) && video.duration > 0 && video.videoWidth && video.videoHeight) {
     const urls = new Set<string>();
     const entries = performance.getEntriesByType('resource') as (PerformanceResourceTiming & { contentType?: string })[];
     for (const resource of entries) {
-      const xhs = platform === 'xiaohongshu';
-      if (!['fetch', 'xmlhttprequest'].includes(resource.initiatorType) && !(xhs && resource.initiatorType === 'video')) continue;
-      if (![200, 206].includes(resource.responseStatus) && !(xhs && resource.responseStatus === 0)) continue;
+      if (!['fetch', 'xmlhttprequest'].includes(resource.initiatorType) && !((xhs || bili) && resource.initiatorType === 'video')) continue;
+      if (![200, 206].includes(resource.responseStatus) && !((xhs || bili) && resource.responseStatus === 0)) continue;
       const url = absolute(resource.name);
       if (!url.startsWith('https:')) continue;
-      const hostname = new URL(url).hostname;
+      const { hostname, pathname } = new URL(url);
+      if (!playerCdns.some(domain => hostname === domain || hostname.endsWith(`.${domain}`))) continue;
+      if (bili && !/\.m4s$/i.test(pathname)) continue;
+      if (xhs && (!/video/i.test(hostname) || /\.(?:avif|gif|jpe?g|png|webp)(?:[?#]|$)/i.test(url))) continue;
       const type = resource.contentType?.split(';')[0].trim() || '';
-      if (xhs) {
-        if (!hostname.endsWith('.xhscdn.com') || !/video/i.test(hostname) || /\.(?:avif|gif|jpe?g|png|webp)(?:[?#]|$)/i.test(url)) continue;
-      } else if (!hostname.endsWith('.douyinvod.com')) continue;
-      if (!/^(video|audio)\/mp4$/i.test(type) && !(xhs && (!type || type === 'application/octet-stream'))) continue;
+      if (!/^(video|audio)\/mp4$/i.test(type) && !((xhs || bili) && (!type || type === 'application/octet-stream'))) continue;
       urls.add(url);
       if (urls.size > 2) break;
     }
-    if (urls.size === 2 || (platform === 'xiaohongshu' && urls.size === 1)) {
+    if (urls.size === 2 || (xhs && urls.size === 1)) {
       playerMedia = { urls: [...urls], seconds: video.duration, width: video.videoWidth, height: video.videoHeight };
     }
   }
@@ -173,7 +186,8 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
 }
 
 export function videoDetailScripts(platform: string, checkNote = false) {
-  const script = `(${readDetail.toString()})(${pageBarrier.toString()}, ${workKey.toString()}, ${JSON.stringify(platform)}, ${checkNote})`;
+  const cdns = PLAYER_CDNS.get(platform) ?? [];
+  const script = `(${readDetail.toString()})(${pageBarrier.toString()}, ${workKey.toString()}, ${JSON.stringify(platform)}, ${checkNote}, ${JSON.stringify(cdns)})`;
   const ready = `(() => {
     const data = ${script};
     if (data.barrier || data.mediaError || data.noteType) return true;

@@ -228,6 +228,48 @@ test('仅在确认作品的独立动态播放器中匹配 MP4，去重范围请�
   assert.match(vm.runInNewContext(script, page).mediaError, /限制/);
 });
 
+test('B 站等待所选分集的两条动态轨道，排除嵌入页、重复范围请求和混杂来源', () => {
+  const location = new URL('https://www.bilibili.com/video/BV123/?p=2');
+  const player = {
+    currentSrc: `blob:${location.origin}/player`, readyState: 4, duration: 35, videoWidth: 960, videoHeight: 540,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 640, bottom: 360, width: 640, height: 360 }),
+    closest: () => null, matches: () => false, getAttribute: () => null, querySelectorAll: () => []
+  };
+  const picture = 'https://video.bilivideo.com/123-1-30032.m4s?part=2';
+  const sound = 'https://audio.bilivideo.cn/123-1-30280.m4s';
+  const entry = { name: picture, initiatorType: 'xmlhttprequest', responseStatus: 206, contentType: 'video/mp4' };
+  const entries = [entry, entry, { ...entry, name: 'https://notbilivideo.com/other.m4s' },
+    { ...entry, name: 'https://video.bilivideo.com/preview.mp4' }, { ...entry, name: sound, responseStatus: 403 }];
+  const meta = new Map([['og:url', '/video/BV123/'], ['og:video', 'https://player.bilibili.com/player.html']]);
+  const page = {
+    URL, location, performance: { now: () => 5000, getEntriesByType: () => entries },
+    innerHeight: 800, innerWidth: 1200, getComputedStyle: () => ({}),
+    document: {
+      baseURI: location.href, body: { innerText: '' },
+      head: { querySelector: (selector: string) => ({ content: meta.get(selector.split('"')[1]) || '' }) },
+      querySelectorAll: (selector: string) => selector === 'video' ? [player] : []
+    }
+  };
+  const { script, ready } = videoDetailScripts('bilibili');
+  assert.equal(vm.runInNewContext(ready, page), false);
+  entries.push({ name: sound, initiatorType: 'fetch', responseStatus: 0, contentType: '' });
+  assert.equal(vm.runInNewContext(ready, page), true);
+  const data = vm.runInNewContext(script, page);
+  assert.deepEqual([...data.media], [player.currentSrc]);
+  assert.deepEqual([...data.playerMedia.urls], [picture, sound]);
+  entries.push({ ...entry, name: 'https://video.bilivideo.com/456-1-30032.m4s' });
+  assert.equal(vm.runInNewContext(script, page).playerMedia, undefined);
+  entries.pop();
+  for (const url of ['/video/BV123/?p=1', '/video/BV456/']) {
+    meta.set('og:url', url);
+    assert.equal(vm.runInNewContext(script, page).playerMedia, undefined);
+  }
+  meta.set('og:url', location.href);
+  player.matches = () => true;
+  assert.match(vm.runInNewContext(script, page).mediaError, /限制/);
+  assert.equal(vm.runInNewContext(script, page).playerMedia, undefined);
+});
+
 test('小红书详情页识别同页动态视频 CDN 资源并保留音画下载来源', () => {
   const location = new URL('https://www.xiaohongshu.com/explore/6b197bf00000000009018412');
   const container = {
