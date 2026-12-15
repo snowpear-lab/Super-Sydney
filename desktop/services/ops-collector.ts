@@ -5,6 +5,8 @@ import type {
   OpsSyncPlatformResult
 } from '../shared.ts';
 import { normalizeTitle } from './article-stats.ts';
+import { parseMetricNumber } from './metric-number.ts';
+export { parseMetricNumber } from './metric-number.ts';
 import {
   OPS_PLATFORMS,
   OPS_PLATFORM_LABELS,
@@ -62,20 +64,6 @@ export type RawPostsDom = {
   bodyText?: string;
   items?: RawPostDomItem[];
 };
-
-/** 解析中文/英文计数："1.2万" / "3.5w" / "12,345" / "8.2k" -> 整数。 */
-export function parseMetricNumber(raw: string | number | null | undefined): number | null {
-  if (typeof raw === 'number') return Number.isFinite(raw) ? Math.round(raw) : null;
-  const cleaned = String(raw ?? '').replace(/[,，\s+]/g, '').trim();
-  if (!cleaned || /^[-—]+$/.test(cleaned)) return null;
-  const match = cleaned.match(/^(-?\d+(?:\.\d+)?)\s*(万|亿|w|k|m)?$/i);
-  if (!match) return null;
-  const num = Number(match[1]);
-  if (!Number.isFinite(num)) return null;
-  const unit = (match[2] ?? '').toLowerCase();
-  const mult = unit === '万' || unit === 'w' ? 10_000 : unit === '亿' ? 100_000_000 : unit === 'k' ? 1_000 : unit === 'm' ? 1_000_000 : 1;
-  return Math.round(num * mult);
-}
 
 /** 识别登录重定向、扫码墙或验证码拦截页。 */
 export function detectAccessBarrier(finalUrl: string, barrierHint = '', bodySample = ''): string {

@@ -3753,6 +3753,27 @@ body, .app-shell, .workspace, .main-scroll, .titlebar { background: var(--bg); }
 .collector-list strong { font-size: 14px; }
 .collector-copy { flex: 1 1 260px; }
 .collector-copy p { margin: 0; white-space: pre-wrap; line-height: 1.65; }
+.collector-results { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere; }
+.collector-results .collector-issue { color: var(--warning-ink); background: var(--warning-soft); white-space: normal; text-align: left; }
+.collector-filters { gap: 12px; }
+.collector-filters label { display: flex; gap: 6px; align-items: center; }
+.collector-filters .input { width: auto; padding-block: 6px; font-size: 13px; }
+.collector-filters input.input { width: 92px; }
+.collector-filters input[max] { width: 70px; }
+.collector-results .flow-table-wrap { max-height: 58vh; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.collector-table { font-size: 13px; font-variant-numeric: tabular-nums; }
+.collector-table :is(th, td) { vertical-align: middle; text-align: right; white-space: nowrap; }
+.collector-table th { position: sticky; top: 0; z-index: 1; }
+.collector-table th button { border: none; background: none; color: inherit; font: inherit; padding: 4px 0; }
+.collector-table :is(th, td):nth-child(2) { width: 100%; min-width: 190px; text-align: left; white-space: normal; }
+.collector-table :is(th, td):nth-child(n+3) { min-width: 82px; }
+.collector-table tr:last-child td { border-bottom: none; }
+.collector-table input { width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer; vertical-align: middle; }
+.collector-table tr:hover td { background: var(--surface-soft); }
+.collector-table tr.is-picked td { background: var(--primary-soft); }
+.collector-table label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; cursor: pointer; font-size: 14px; font-weight: 550; }
+.collector-table small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
+.collector-table [aria-sort="descending"], .collector-table .is-sorted { color: var(--primary); font-weight: 600; }
 
 /* ── 应用更新说明卡片排版（过滤 GitHub Atom HTML 后按标题与列表展示） ── */
 .app-update-notes { background: var(--surface-soft); }

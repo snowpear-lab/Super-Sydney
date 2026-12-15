@@ -10,6 +10,8 @@ import { videoDetailScripts, matchesSelectedWork, videoAnchor, type CollectionPa
 import { pageMediaFetch } from '../services/video-collection-page.ts';
 import { RestrictedPlayback, UnreadableBlob } from '../services/video-collection-hls.ts';
 import { videoSearchScript } from '../services/video-search.ts';
+import { filterVideoResults } from '../services/video-search-stats.ts';
+import type { VideoSearchPage } from '../services/video-picker-dom.ts';
 
 function environment(context: TestContext) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sydney-collection-'));
@@ -412,12 +414,14 @@ function fixture(context: TestContext) {
   const inspected: string[] = [];
   const media: string[] = [];
   const searches: string[] = [];
+  const cards = new Map<string, VideoSearchPage['cards']>();
   const details = new Map<string, CollectionPage>();
   const redirects = new Map<string, string>();
   const collector = new VideoCollector(directory, registry, {
     async search(platform, query) {
       if (platform === 'shipinhao') throw new Error('请登录');
       searches.push(`${platform} ${query}`);
+      return cards.get(platform) ?? [];
     },
     async inspectCollection(_platform, url, _ready, _script, _timeout, consume) {
       inspected.push(url);
@@ -434,8 +438,60 @@ function fixture(context: TestContext) {
   const pick = (platform: string, index: number) => collector.toggle(platform, {
     title: `作品 ${index}`, url: new URL(`/video/${index}`, registry.get(platform).home).href
   });
-  return { collector, details, media, inspected, searches, directory, registry, pick, redirects };
+  return { collector, details, media, inspected, searches, directory, registry, pick, redirects, cards };
 }
+
+test('搜索列表跨平台去重，按指标降序取前 N 条，未知值不参与最低值筛选', async context => {
+  const { collector, cards, inspected } = fixture(context);
+  const stats = { heat: 152, heatSource: '互动' as const, likes: 100, comments: 52, favorites: null };
+  cards.set('douyin', [
+    { title: '甲', url: 'https://www.douyin.com/video/1', stats },
+    { title: '重复', url: 'https://www.douyin.com/search/test?modal_id=1', stats },
+    { title: '站外', url: 'https://other.example/video/1', stats },
+    { title: '乙', url: 'https://www.douyin.com/video/2', stats: { ...stats, likes: 0, comments: 20, favorites: 4 } }
+  ]);
+  cards.set('bilibili', [{ title: '丙', url: 'https://www.bilibili.com/video/BV01',
+    stats: { ...stats, likes: null, heat: 20000, heatSource: '播放', comments: 110, favorites: 0 } }]);
+  const results = await collector.search(['douyin', 'bilibili', 'shipinhao'], '测试');
+  assert.match(results[2].error, /登录/);
+  const rows = results.flatMap(result => result.rows);
+  assert.deepEqual(rows.map(row => row.title), ['甲', '乙', '丙']);
+  assert.deepEqual(filterVideoResults(rows, 'heat', null, 2).map(row => row.title), ['丙', '甲']);
+  assert.deepEqual(filterVideoResults(rows, 'likes', null, 3).map(row => row.title), ['甲', '乙', '丙']);
+  assert.deepEqual(filterVideoResults(rows, 'comments', 52, 10).map(row => row.title), ['丙', '甲']);
+  assert.deepEqual(filterVideoResults(rows, 'favorites', 0, 10).map(row => row.title), ['乙', '丙']);
+  assert.deepEqual(inspected, []);
+  assert.deepEqual(collector.selection(), []);
+});
+
+test('只批量采集本次搜索勾选的作品，不混入网页锚点；搜索更新、平台重置后旧结果失效', async context => {
+  const { collector, cards, inspected, details, pick } = fixture(context);
+  const stats = { heat: null, heatSource: null, likes: null, comments: null, favorites: null };
+  const first = { title: '甲', url: 'https://www.douyin.com/video/1', stats };
+  const second = { title: '乙', url: 'https://www.bilibili.com/video/BV02', stats };
+  cards.set('douyin', [first]);
+  cards.set('bilibili', [second]);
+  collector.setPicker(true);
+  pick('douyin', 3);
+  const [manual] = collector.selection();
+  const results = await collector.search(['douyin', 'bilibili'], '测试');
+  const [one, two] = results.flatMap(result => result.rows.map(row => row.id));
+  const run = (ids: string[]) => collector.collect(ids, () => {}, 'results');
+  await assert.rejects(run([]), /勾选/);
+  await assert.rejects(run(Array(61).fill(one)), /勾选/);
+  await assert.rejects(run([one, manual.id]), /失效/);
+  await assert.rejects(collector.collect([two], () => {}), /失效/);
+  assert.deepEqual(inspected, []);
+  for (const card of [first, second]) details.set(card.url, { copyText: card.title, media: [`${card.url}.mp4`] });
+  const saved = await run([two, one, one]);
+  assert.deepEqual(saved.map(item => item.status), ['collected', 'collected']);
+  assert.deepEqual(inspected, [second.url, first.url]);
+  assert.deepEqual(collector.selection(), [manual]);
+  collector.clear('bilibili');
+  await assert.rejects(run([two]), /失效/);
+  await collector.search(['shipinhao'], '新搜索');
+  await assert.rejects(run([one]), /失效/);
+});
 
 test('跨平台站内搜索互不影响，锚点由每次点击产生，取消或移除后不能再下载', async context => {
   const { collector, registry, searches, pick } = fixture(context);
@@ -650,7 +706,7 @@ test('确认后只抓取播放源，合并未加密点播分片，报告进度�
     [`${origin}/work/high/init.mp4`, 'init'], [`${origin}/work/high/a.m4s`, 'part1'], [`${origin}/work/b.m4s`, 'part2']
   ]);
   const collector = new VideoCollector(directory, registry, {
-    async search() {},
+    async search() { return []; },
     async inspectCollection(_platform, url, _ready, _script, _timeout, consume) {
       await consume(url, {
         copyText: '作品正文', media: [`${origin}/download/42.mp4`, `${origin}/42.mp4?download=1`, main]
@@ -728,7 +784,7 @@ test('小红书锚定后将动态视频或音画分轨交给合并器，保留�
     const denied = urls.length === 2 && urls[1] !== audio;
     const requests: string[] = [];
     const collector = new VideoCollector(directory, registry, {
-      async search() {},
+      async search() { return []; },
       async inspectCollection(_platform, url, _ready, _script, _timeout, consume) {
         await consume(url.replace('user/profile/owner', 'explore'), {
           media: [blob], copyText: '笔记正文', playerMedia: { ...expected, urls }

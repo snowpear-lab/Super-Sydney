@@ -2,6 +2,7 @@ import type { VideoCollectionAnchor, VideoPickerState } from '../shared.ts';
 import { douyinCardAttributes, douyinCardId, douyinSearchCards } from './douyin-video-cards.ts';
 import type { CollectionPage } from './video-collection-dom.ts';
 import { pageBarrier } from './video-search.ts';
+import { readVideoSearchStats } from './video-search-stats.ts';
 import { douyinVideoId, isPlatformUrl, workKey } from './video-work-url.ts';
 
 type VideoPick = PickCard & { surface: HTMLElement; checkNote?: boolean };
@@ -63,7 +64,10 @@ function signature(pick: VideoPick): string {
   return coverKey(pick) || JSON.stringify([pick.title, pick.author]);
 }
 
-function findPicks(state: VideoPickerState, roots: ParentNode[]) {
+type SearchPlatform = Pick<VideoPickerState, 'platform' | 'hosts'>;
+
+function findPicks(state: SearchPlatform, roots: ParentNode[], searching = false) {
+  const available = searching ? visible : inFrame;
   const picks = new Map<string | HTMLElement, VideoPick>();
   const add = (pick: VideoPick) => {
     const { url, title } = pick;
@@ -75,6 +79,7 @@ function findPicks(state: VideoPickerState, roots: ParentNode[]) {
   for (const root of roots) {
     if (state.platform === 'douyin' && (activeId || /^\/search(?:\/|$)/.test(location.pathname))) {
       if (activeId || root.querySelector(`:is(${modal}) video`)) {
+        if (searching) continue;
         const players = Array.from(root.querySelectorAll('video')).filter(video => inFrame(video) && !video.closest(ignore))
           .sort((left, right) => right.clientWidth * right.clientHeight - left.clientWidth * left.clientHeight);
         const player = players.find(video => video.closest(modal)) ||
@@ -91,7 +96,7 @@ function findPicks(state: VideoPickerState, roots: ParentNode[]) {
         }
         if (activeId) continue;
       }
-      for (const card of douyinSearchCards(root, surface => !surface.closest(ignore) && inFrame(surface))) {
+      for (const card of douyinSearchCards(root, surface => !surface.closest(ignore) && available(surface))) {
         if (card.url) {
           add(card);
           continue;
@@ -105,6 +110,7 @@ function findPicks(state: VideoPickerState, roots: ParentNode[]) {
     }
     const xhs = state.platform === 'xiaohongshu';
     if (xhs && workKey(state.platform, location.href, true)) {
+      if (searching) continue;
       const player = Array.from(root.querySelectorAll('video')).filter(video =>
         inFrame(video) && !video.closest(`${ignore}, header, .note-item, .note-card`) && video.clientWidth >= 128 && video.clientHeight >= 96
       ).sort((left, right) => right.clientWidth * right.clientHeight - left.clientWidth * left.clientHeight)[0];
@@ -120,7 +126,7 @@ function findPicks(state: VideoPickerState, roots: ParentNode[]) {
       const key = workKey(state.platform, link.href, xhs);
       if (!key) continue;
       const surface = link.closest<HTMLElement>(xhs ? xhsCard : cardSelector) ?? link;
-      if (!inFrame(surface) || (!xhs && !link.matches(detailLink) && surface.querySelector(detailLink))) continue;
+      if (!available(surface) || (!xhs && !link.matches(detailLink) && (searching || surface.querySelector(detailLink)))) continue;
       if (state.platform === 'douyin' && !/\/video\/[\w-]+|[?&]modal_id=[\w-]+/.test(link.href)) continue;
       if (state.platform === 'bilibili' && !/^\/video\/[\w-]+/.test(link.pathname)) continue;
       const links = cards.get(surface) ?? new Map<string, HTMLAnchorElement>();
@@ -131,7 +137,7 @@ function findPicks(state: VideoPickerState, roots: ParentNode[]) {
     for (const [card, links] of cards) {
       for (const link of links.values()) {
         const surface = links.size === 1 ? card : link;
-        if (surface !== card && !inFrame(surface)) continue;
+        if (surface !== card && !available(surface)) continue;
         const title = text(surface, 'h1, h2, h3, .title, [class*="card-title"], [data-e2e="video-desc"], #video-title', 160) ||
           link.title || link.getAttribute('aria-label') || link.innerText?.trim() || surface.querySelector('img')?.alt ||
           surface.innerText?.trim().split('\n')[0];
@@ -140,6 +146,7 @@ function findPicks(state: VideoPickerState, roots: ParentNode[]) {
         add({ surface, url: link.href, title: title || (xhs ? '小红书视频笔记' : ''), checkNote });
       }
     }
+    if (searching) continue;
     if (xhs) {
       for (const surface of root.querySelectorAll<HTMLElement>(xhsCard)) {
         if (cards.has(surface) || surface.closest(ignore) || surface.querySelector(xhsCard) || !inFrame(surface)) continue;
@@ -213,10 +220,28 @@ function cardData(pick: VideoPick): PickCard {
   return {
     url, title,
     description: text(surface, '.desc, .description, [class*="video-desc"], [data-e2e="video-desc"], p', 400),
-    author: pick.author || text(surface, '.author, .up-name, .username, .user-name, [data-e2e="video-author-name"], [class*="author-name"]', 80),
+    author: pick.author || text(surface, '.author, .up-name, .username, .user-name, .bili-video-card__info--author, [data-e2e="video-author-name"], [class*="author-name"]', 80),
     metrics: text(surface, '.like-wrapper, [class*="stat"], [class*="play-count"], [data-e2e="video-like-count"], [class*="like-count"]', 120) || pick.metrics
   };
 }
+
+export function readVideoSearchPage(state: SearchPlatform) {
+  const roots: ParentNode[] = [document];
+  for (const app of document.querySelectorAll('wujie-app')) if (app.shadowRoot) roots.push(app.shadowRoot);
+  const error = isPlatformUrl(state, location.href) ? pageBarrier(roots, visible) : '页面已离开平台，请返回首页';
+  const cards = [];
+  if (!error) {
+    for (const pick of findPicks(state, roots, true).values()) {
+      if (!pick.url || pick.checkNote) continue;
+      const stats = readVideoSearchStats(pick.surface, visible);
+      cards.push({ ...cardData(pick), stats });
+      if (cards.length >= 120) break;
+    }
+  }
+  return { error, cards, documentId: performance.timeOrigin };
+}
+
+export type VideoSearchPage = ReturnType<typeof readVideoSearchPage>;
 
 export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (request: string) => Promise<boolean>,
   checkNote: (url: string) => Promise<Pick<CollectionPage, 'noteType' | 'barrier'>>) {

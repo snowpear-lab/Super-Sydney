@@ -1,6 +1,8 @@
-import { ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer } from 'electron';
 import type { VideoPickerState } from './shared';
-import { mountVideoPicker } from './services/video-picker-dom';
+import { mountVideoPicker, readVideoSearchPage } from './services/video-picker-dom';
+
+contextBridge.exposeInIsolatedWorld(1024, 'readVideoSearchPage', readVideoSearchPage);
 
 let picker: ReturnType<typeof mountVideoPicker> | undefined;
 ipcRenderer.on('video-picker:detail', (_event, request: string, url: string) => picker?.detail(request, url));

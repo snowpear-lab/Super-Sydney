@@ -207,7 +207,7 @@ async function verifyDownload(directory) {
   const timeout = setTimeout(() => {
     console.error('采集窗口测试超时', inspected, requested, view.state());
     app.exit(1);
-  }, 28000);
+  }, 38000);
   const { VideoPlatformRegistry } = require(path.join(directory, 'main/video-platforms.cjs'));
   const { VideoPublisherView } = require(path.join(directory, 'main/video-publisher-view.cjs'));
   const { registerVideoCollectorIpc } = require(path.join(directory, 'main/video-collector.cjs'));
@@ -412,6 +412,9 @@ async function verifyDownload(directory) {
       await verifyXhs(registry, view, window, evaluate, sample);
       assert.deepEqual(detached, []);
     }
+    platform.protocol.unhandle('https');
+    await verifySearch(registry, view, window, evaluate, activate, sample);
+    assert.deepEqual(detached, []);
   } catch (error) {
     console.error(view.state(), inspected, await evaluate('document.title + document.body.innerText'));
     for (const child of window.contentView.children) {
@@ -424,8 +427,90 @@ async function verifyDownload(directory) {
     clearTimeout(timeout);
     view.dispose();
     window.destroy();
-    platform.protocol.unhandle('https');
+    if (platform.protocol.isProtocolHandled('https')) platform.protocol.unhandle('https');
     session.defaultSession.protocol.unhandle('https');
+  }
+}
+
+async function verifySearch(registry, view, window, evaluate, activate, sample) {
+  const pages = {
+    douyin: `<article data-e2e="search-card-item" data-aweme-id="7461234567890123490">
+      <h3>夏日海边取景技巧</h3><div class="author">海风</div>
+      <span class="metrics">点赞 1.2万 评论 128 收藏 500</span></article>
+      <article data-video-id="7461234567890123491"><h3>海边漫步</h3><span>点赞 0</span><span hidden>评论 600</span></article>`,
+    bilibili: `<article class="bili-video-card"><a href="/video/BV123"><h3>海边拍摄指南</h3></a>
+      <div class="bili-video-card__info--author">山海</div><div class="bili-video-card__stats--left">
+      <span class="bili-video-card__stats--item">23.5万</span><span class="bili-video-card__stats--item">998</span></div>
+      <span aria-label="收藏">8,900</span></article>`,
+    xiaohongshu: `<section class="note-item"><a class="cover" href="/search_result/sea"><span class="playIcon"></span></a>
+      <div class="title">日落时分的海边</div><div class="like-wrapper">1.5k</div><button>51 条评论</button></section>
+      <section class="note-item"><a class="cover" href="/explore/photo"><img></a><div class="title">图文笔记</div></section>`,
+    shipinhao: '<div class="login-modal">扫码登录</div>'
+  };
+  const visits = [];
+  const partitions = registry.list().map(config => {
+    view.resetPlatform(config.id);
+    const partition = session.fromPartition(config.partition);
+    partition.protocol.handle('https', request => {
+      const url = new URL(request.url);
+      const html = body => new Response(`<!doctype html><meta charset="utf-8">${body}`, { headers: { 'content-type': 'text/html' } });
+      if (url.pathname === '/sample.mp4') return new Response(fs.readFileSync(sample), { headers: { 'content-type': 'video/mp4' } });
+      if (request.url !== config.home) {
+        visits.push(url.pathname);
+        return html(`<main><video width="400" height="230" preload="none" src="/sample.mp4"></video><div class="video-desc">海边文案</div><p id="detail-desc">海边文案</p></main>`);
+      }
+      if (config.id === 'shipinhao') return html(pages.shipinhao);
+      return html(`<form><input type="search"><button>搜索</button></form>
+        <main><article><a href="/video/123"><h3>旧的推荐</h3></a></article></main>
+        <script>document.forms[0].onsubmit = event => {
+          event.preventDefault();
+          if (document.querySelector('input').value !== '海边') return;
+          history.pushState({}, '', '/search/海边');
+          setTimeout(() => document.querySelector('main').innerHTML = ${JSON.stringify(pages[config.id])}, 850);
+        };</script>`);
+    });
+    return partition;
+  });
+  const input = (selector, value) => evaluate(`(() => {
+    const field = document.querySelector('${selector}');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '${value}');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const table = () => evaluate(`Array.from(document.querySelectorAll('.collector-table tbody tr'), row => row.innerText)`);
+  try {
+    await input('input[type=search]', '海边');
+    await activate('搜索 4 个平台');
+    await until(async () => (await table()).length === 4, '自动汇总视频卡片', 10000);
+    assert.equal(window.contentView.children.length, 0);
+    assert.match(await evaluate('document.body.innerText'), /请先在平台网页中登录/);
+    const rows = await table();
+    assert.match(rows[0], /海边拍摄指南[\s\S]*235,000[\s\S]*8,900/);
+    assert.doesNotMatch(rows[0], /998/);
+    assert.match(rows[1], /夏日海边取景技巧[\s\S]*12,628[\s\S]*12,000/);
+    assert.match(rows[2], /日落时分的海边[\s\S]*1,551/);
+    assert.doesNotMatch(rows[3], /600/);
+    assert.deepEqual(visits, []);
+    await activate('评论');
+    await input('.collector-filters input[min="0"]', '51');
+    assert.equal((await table()).length, 2);
+    await input('.collector-filters input[max]', '61');
+    assert.match(await evaluate('document.body.innerText'), /1–60/);
+    await input('.collector-filters input[max]', '1');
+    assert.equal((await table()).length, 1);
+    await evaluate(`document.querySelector('.collector-table tbody input').click()`);
+    await input('.collector-filters input[max]', '2');
+    assert.equal(await evaluate(`document.querySelector('.collector-table thead input').indeterminate`), true);
+    await evaluate(`document.querySelector('.collector-table thead input').click()`);
+    assert.deepEqual(visits, []);
+    if (fs.existsSync(sample)) {
+      await activate('批量采集（2）');
+      await until(() => evaluate(`document.querySelector('.collector-list')?.innerText.includes('海边文案')`), '批量保存视频和文案', 10000);
+      assert.deepEqual(visits, ['/video/7461234567890123490', '/search_result/sea']);
+      const saved = await evaluate('window.sydney.listVideoCollection()');
+      assert.deepEqual(saved.slice(0, 2).map(item => item.status), ['collected', 'collected']);
+    }
+  } finally {
+    for (const partition of partitions) partition.protocol.unhandle('https');
   }
 }
 
@@ -473,9 +558,11 @@ async function verifyXhs(registry, view, window, evaluate, sample) {
     const search = keyword => evaluate(`window.sydney.searchVideoPlatforms(['xiaohongshu'], ${JSON.stringify(keyword)})`);
     const [fallback] = await search('夏天 & 海边');
     assert.equal(fallback.error, '');
+    assert.deepEqual(fallback.rows.map(row => row.title), ['视频笔记']);
     assert.equal(new URL(view.state().url).searchParams.get('keyword'), '夏天 & 海边');
     const [submitted] = await search('视频');
     assert.equal(submitted.error, '');
+    assert.deepEqual(submitted.rows, [], '仅地址变化时不将上一次的搜索结果当成新视频');
     assert.equal(new URL(view.state().url).searchParams.get('keyword'), '视频');
     assert.equal(requests.length, 2);
     await evaluate('window.sydney.setVideoPicker(true)');

@@ -24,6 +24,7 @@ import { workKey } from './video-work-url';
 import type { MediaFetch } from './video-collection-hls';
 import { pageMediaFetch } from './video-collection-page';
 import { bindPickerNavigation } from './video-picker-navigation';
+import type { VideoSearchPage } from './video-picker-dom';
 
 const PAGE_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 240_000;
@@ -100,7 +101,7 @@ export class VideoPublisherView {
     }
   }
 
-  async search(platform: string, query: string): Promise<void> {
+  async search(platform: string, query: string): Promise<VideoSearchPage['cards']> {
     const config = this.config(platform);
     const current = this.ensureView(platform);
     const contents = current.view.webContents;
@@ -109,6 +110,39 @@ export class VideoPublisherView {
     }
     const deadline = Date.now() + 18_000;
     const script = videoSearchScript(query, config.hosts);
+    const scan = async (): Promise<VideoSearchPage> => {
+      const code = `window.readVideoSearchPage(${JSON.stringify({ platform, hosts: config.hosts })})`;
+      const page: VideoSearchPage = await contents.executeJavaScriptInIsolatedWorld(1024, [{ code }]);
+      if (page.error) throw new Error(page.error);
+      return page;
+    };
+    const waitForResults = async (initial: VideoSearchPage, before: string) => {
+      const signature = (page: VideoSearchPage) => JSON.stringify(page.cards.map(card => workKey(platform, card.url)));
+      const previous = signature(initial);
+      const timeout = Date.now() + 6500;
+      let last = '';
+      while (!contents.isDestroyed() && Date.now() < timeout) {
+        await wait(350);
+        if (current.error) throw new Error(current.error);
+        if (contents.isLoadingMainFrame()) continue;
+        const url = contents.getURL();
+        if (!isPlatformUrl(config, url)) throw new Error('页面已离开平台，请返回首页');
+        const page = await scan().catch(error => {
+          if (contents.isLoadingMainFrame() || contents.getURL() !== url) return null;
+          throw error;
+        });
+        if (!page || contents.getURL() !== url) continue;
+        const key = signature(page);
+        const unchanged = page.documentId === initial.documentId && key === previous;
+        if (!page.cards.length || (unchanged && !(url === before && matchesSearchQuery(url, query)))) {
+          last = '';
+          continue;
+        }
+        if (last === key) return page.cards;
+        last = key;
+      }
+      return [];
+    };
     let missingSince = 0;
     let triedHome = false;
     const currentUrl = contents.getURL();
@@ -120,6 +154,7 @@ export class VideoPublisherView {
       if (current.error) throw new Error(current.error);
       if (!contents.isLoadingMainFrame() && isPlatformUrl(config, contents.getURL())) {
         const before = contents.getURL();
+        const initial = await scan();
         const result: SearchAttempt = await contents.executeJavaScriptInIsolatedWorld(1024, [{ code: script }], true)
           .catch(error => {
             if (!contents.isDestroyed() && (contents.isLoadingMainFrame() || contents.getURL() !== before)) return { submitted: true };
@@ -129,7 +164,7 @@ export class VideoPublisherView {
         if (config.id === 'xiaohongshu') {
           if (result.submitted) {
             await wait(700);
-            if (contents.isDestroyed() || contents.isLoadingMainFrame() || contents.getURL() !== before) return;
+            if (contents.isDestroyed() || contents.isLoadingMainFrame() || contents.getURL() !== before) return waitForResults(initial, before);
           } else {
             missingSince ||= Date.now();
             if (Date.now() - missingSince < 1500) { await wait(300); continue; }
@@ -138,11 +173,10 @@ export class VideoPublisherView {
             code: `(${pageBarrier.toString()})([document], element => element.checkVisibility())`
           }]);
           if (barrier) throw new Error(barrier);
-          if (contents.getURL() !== before) return;
-          await this.load(current, xhsSearchUrl(query), true);
-          return;
+          if (contents.getURL() === before) await this.load(current, xhsSearchUrl(query), true);
+          return waitForResults(initial, before);
         }
-        if (result.submitted) return;
+        if (result.submitted) return waitForResults(initial, before);
         if (!triedHome && before !== config.home && contents.getURL() === before) {
           missingSince ||= Date.now();
           if (Date.now() - missingSince >= 1800) {
@@ -683,6 +717,12 @@ export class VideoPublisherView {
       if (!contents.isDestroyed()) contents.close();
     }
   }
+}
+
+function matchesSearchQuery(value: string, query: string) {
+  const url = new URL(value);
+  return ['keyword', 'q', 'search_query'].some(key => url.searchParams.get(key) === query) ||
+    url.pathname === `/search/${encodeURIComponent(query)}`;
 }
 
 function createPublisherView(config: VideoPublisherConfig, picker = false): WebContentsView {

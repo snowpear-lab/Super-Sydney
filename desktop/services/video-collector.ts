@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
-  VideoCollectionAnchor, VideoCollectionItem, VideoCollectionProgress, VideoPickerState, VideoSearchResult
+  VideoCollectionAnchor, VideoCollectionItem, VideoCollectionProgress, VideoPickerState, VideoSearchResult, VideoSearchRow
 } from '../shared.ts';
 import { writeFileAtomic } from './atomic-file.ts';
 import type { VideoPlatformRegistry } from './video-platforms.ts';
+import type { VideoSearchPage } from './video-picker-dom.ts';
 import { workKey } from './video-work-url.ts';
 import {
   fetchPlayback, isPlaybackUrl, MAX_VIDEO_BYTES, mediaChunks, RestrictedPlayback, saveHlsPlayback, UnreadableBlob,
@@ -15,7 +16,7 @@ import {
 } from './video-collection-dom.ts';
 
 type CollectionBrowser = {
-  search(platform: string, query: string): Promise<void>;
+  search(platform: string, query: string): Promise<VideoSearchPage['cards']>;
   inspectCollection(platform: string, url: string, ready: string, script: string, timeout: number,
     consume: (finalUrl: string, data: CollectionPage, fetchMedia: MediaFetch) => Promise<void>, fresh?: boolean): Promise<void>;
 };
@@ -180,6 +181,7 @@ export class VideoCollector {
   private readonly browser: CollectionBrowser;
   private readonly remux?: RemuxPlayback;
   private readonly anchors = new Map<string, VideoCollectionAnchor>();
+  private readonly searchResults = new Map<string, VideoSearchRow>();
   private readonly previousIds = new Map<string, string>();
   private active = false;
   private picking = false;
@@ -262,23 +264,26 @@ export class VideoCollector {
 
   clear(platform: string): void {
     for (const [id, anchor] of this.anchors) if (anchor.platform === platform) this.anchors.delete(id);
+    for (const [id, row] of this.searchResults) if (row.platform === platform) this.searchResults.delete(id);
   }
 
   selection(): VideoCollectionAnchor[] {
     return [...this.anchors.values()];
   }
 
+  private refreshPreviousIds(): void {
+    this.previousIds.clear();
+    const platforms = new Map(this.registry.list().map(config => [config.id, config]));
+    for (const item of this.list()) {
+      const config = platforms.get(item.platform);
+      const key = config && videoAnchor(config, item)?.id;
+      if (key && key !== item.id && !this.previousIds.has(key)) this.previousIds.set(key, item.id);
+    }
+  }
+
   setPicker(enabled: boolean): void {
     this.requireIdle();
-    if (enabled && !this.picking) {
-      this.previousIds.clear();
-      const platforms = new Map(this.registry.list().map(config => [config.id, config]));
-      for (const item of this.list()) {
-        const config = platforms.get(item.platform);
-        const key = config && videoAnchor(config, item)?.id;
-        if (key && key !== item.id && !this.previousIds.has(key)) this.previousIds.set(key, item.id);
-      }
-    }
+    if (enabled && !this.picking) this.refreshPreviousIds();
     this.picking = enabled === true;
   }
 
@@ -315,14 +320,26 @@ export class VideoCollector {
     const keyword = cleanText(query, 121);
     if (!keyword || keyword.length > 120) throw new Error('请输入 1–120 个字符的关键词');
     const targets = this.platforms(platforms);
+    this.refreshPreviousIds();
+    this.searchResults.clear();
     this.active = true;
     try {
       return await Promise.all(targets.map(async config => {
         try {
-          await this.browser.search(config.id, keyword);
-          return { platform: config.id, error: '' };
+          const cards = await this.browser.search(config.id, keyword);
+          const rows: VideoSearchRow[] = [];
+          for (const card of cards) {
+            const anchor = videoAnchor(config, card);
+            if (!anchor) continue;
+            anchor.id = this.previousIds.get(anchor.id) ?? anchor.id;
+            if (this.searchResults.has(anchor.id)) continue;
+            const row = { ...anchor, stats: card.stats };
+            this.searchResults.set(row.id, row);
+            rows.push(row);
+          }
+          return { platform: config.id, error: '', rows };
         } catch (error) {
-          return { platform: config.id, error: error instanceof Error ? error.message : String(error) };
+          return { platform: config.id, error: errorText(error), rows: [] };
         }
       }));
     } finally {
@@ -330,12 +347,12 @@ export class VideoCollector {
     }
   }
 
-  async collect(ids: string[], report: (progress: VideoCollectionProgress) => void): Promise<VideoCollectionItem[]> {
+  async collect(ids: string[], report: (progress: VideoCollectionProgress) => void, source: 'anchors' | 'results' = 'anchors'): Promise<VideoCollectionItem[]> {
     this.requireIdle();
     if (!Array.isArray(ids) || !ids.length || ids.length > 60) throw new Error('每次请勾选 1–60 条作品');
     const selected = [...new Set(ids)].map(id => {
-      const item = this.anchors.get(id);
-      if (!item) throw new Error('锚点已失效，请重新锚定并确认选择');
+      const item = (source === 'results' ? this.searchResults : this.anchors).get(id);
+      if (!item) throw new Error(source === 'results' ? '搜索结果已失效，请重新搜索' : '锚点已失效，请重新锚定并确认选择');
       return item;
     });
     return this.collectWorks(selected, report);

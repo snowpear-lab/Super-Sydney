@@ -72,6 +72,7 @@ export function registerVideoCollectorIpc(
     }
   };
   ipcMain.handle('video-collect:run', (_event, ids: string[]) => run(collector.collect(ids, report)));
+  ipcMain.handle('video-collect:results:run', (_event, ids: string[]) => run(collector.collect(ids, report, 'results')));
   ipcMain.handle('video-collect:retry', (_event, id: string) => run(collector.retry(id, report)));
   ipcMain.handle('video-collect:list', () => collector.list());
   ipcMain.handle('video-collect:save-copy', (_event, id: string) => {

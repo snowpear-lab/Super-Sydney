@@ -385,7 +385,15 @@ export type VideoCollectionProgress = {
   title: string;
   segments?: { completed: number; total: number };
 };
-export type VideoSearchResult = { platform: string; error: string };
+export type VideoSearchStats = {
+  heat: number | null;
+  heatSource: '热度' | '播放' | '互动' | null;
+  likes: number | null;
+  comments: number | null;
+  favorites: number | null;
+};
+export type VideoSearchRow = VideoCollectionAnchor & { stats: VideoSearchStats };
+export type VideoSearchResult = { platform: string; error: string; rows: VideoSearchRow[] };
 export type VideoPickerState = {
   platform: string;
   hosts: string[];
@@ -1569,6 +1577,7 @@ export interface SydneyApi {
   videoCollectionViewGo(platform: string, action: 'home' | 'back' | 'reload'): Promise<VideoCollectionViewState>;
   openVideoCollectionSource(platform: string, url: string): Promise<VideoCollectionViewState>;
   searchVideoPlatforms(platforms: string[], query: string): Promise<VideoSearchResult[]>;
+  collectVideoResults(ids: string[]): Promise<VideoCollectionItem[]>;
   setVideoPicker(enabled: boolean): Promise<VideoCollectionAnchor[]>;
   removeVideoAnchors(ids: string[]): Promise<void>;
   onVideoAnchorsChanged(callback: (anchors: VideoCollectionAnchor[]) => void): () => void;

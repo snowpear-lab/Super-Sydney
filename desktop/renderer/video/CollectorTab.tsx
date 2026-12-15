@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { VideoCollectionAnchor, VideoCollectionItem, VideoCollectionProgress, VideoSearchResult } from '../../shared';
-import { Icon, readableError, shortTime } from '../ui';
+import { Icon, KeepAlive, readableError, shortTime } from '../ui';
+import { CollectionResults } from './CollectionResults';
 import type { PlatformControls } from './PlatformSettings';
 import { usePlatformBrowser } from './usePlatformBrowser';
 
 const statusLabels = { collected: '视频已保存', 'video-unavailable': '未保存视频', 'copy-unavailable': '仅保存视频', failed: '读取失败' };
-type Pane = 'web' | 'anchors' | 'history';
+type Pane = 'results' | 'web' | 'anchors' | 'history';
 
 export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBusyChange }: PlatformControls & {
   overlay: boolean;
@@ -16,6 +17,8 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
   const [query, setQuery] = useState('');
   const [excluded, setExcluded] = useState<string[]>([]);
   const [searched, setSearched] = useState<VideoSearchResult[]>([]);
+  const [keyword, setKeyword] = useState('');
+  const [checked, setChecked] = useState<string[]>([]);
   const [picking, setPicking] = useState(false);
   const [anchors, setAnchors] = useState<VideoCollectionAnchor[]>([]);
   const [warnings, setWarnings] = useState<VideoCollectionItem[]>([]);
@@ -29,6 +32,11 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
   const targets = platforms.filter(item => !excluded.includes(item.id)).map(item => item.id);
   const searchError = searched.find(item => item.platform === platform)?.error;
   const reportError = (reason: unknown) => notify(readableError(reason));
+
+  useEffect(() => {
+    setSearched([]);
+    setChecked([]);
+  }, [platforms]);
 
   useEffect(() => {
     void window.sydney.listVideoCollection().then(setHistory).catch(reason => notify(readableError(reason)));
@@ -64,18 +72,22 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
   };
   const search = (ids: string[]) => void run('search', async () => {
     if (!query.trim() || !ids.length) return;
-    if (pane !== 'web') switchPane('web');
-    selectPlatform(ids.includes(platform) ? platform : ids[0], pane === 'web');
+    switchPane('results');
+    selectPlatform(ids.includes(platform) ? platform : ids[0], false);
     setSearched([]);
+    setKeyword(query.trim());
+    setChecked([]);
     const results = await window.sydney.searchVideoPlatforms(ids, query.trim());
     setSearched(results);
     await enablePicker(true);
   });
   const remove = (items: VideoCollectionAnchor[]) => void run('remove', () =>
     window.sydney.removeVideoAnchors(items.map(item => item.id)));
-  const collect = (retryId?: string) => void run(retryId || 'collect', async () => {
+  const collect = (retryId?: string, resultIds?: string[]) => void run(retryId || 'collect', async () => {
     const items = retryId ? await window.sydney.retryVideoCollection(retryId)
+      : resultIds ? await window.sydney.collectVideoResults(resultIds)
       : await window.sydney.collectVideoSelection(anchors.map(item => item.id));
+    if (resultIds) setChecked(items.filter(item => item.status !== 'collected').map(item => item.id));
     setHistory(await window.sydney.listVideoCollection());
     const saved = items.filter(item => item.videoPath).length;
     const texts = items.filter(item => item.copyPath).length;
@@ -104,7 +116,7 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
   return <section className="collector-panel" ref={panelRef} aria-label="视频数据采集">
     <form className="collector-search" onSubmit={event => { event.preventDefault(); search(targets); }}>
       <div className="collector-controls">
-        <input className="input" type="search" aria-label="跨平台搜索关键词" placeholder="输入关键词，使用各平台网页的搜索框搜索"
+        <input className="input" type="search" aria-label="跨平台搜索关键词" placeholder="输入关键词，跨平台查找视频"
           disabled={Boolean(busy)} maxLength={120} value={query} onChange={event => setQuery(event.target.value)} />
         <button className="button button-primary" disabled={Boolean(busy) || !targets.length || !query.trim()} type="submit">
           {busy === 'search' ? '正在站内搜索…' : `搜索 ${targets.length} 个平台`}
@@ -123,7 +135,7 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
     </form>
 
     <div className="collector-controls" role="group" aria-label="查看采集内容">
-      {([['web', '平台网页'], ['anchors', `待确认 ${anchors.length}`], ['history', `采集记录 ${history.length}`]] as const)
+      {([['results', '搜索结果'], ['web', '平台网页'], ['anchors', `待确认 ${anchors.length}`], ['history', `采集记录 ${history.length}`]] as const)
         .map(([key, label]) => <button key={key} type="button" className="button button-quiet button-small"
           aria-pressed={pane === key} disabled={Boolean(busy)} onClick={() => switchPane(key)}>{label}</button>)}
       <span className="flow-spacer" />
@@ -132,9 +144,14 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
         {progress.segments && (progress.segments.completed === progress.segments.total
           ? ' · 正在合并视频' : ` · 已下载 ${progress.segments.completed}/${progress.segments.total}`)} · {progress.title}
       </span>}
-      {pane === 'web' && !progress && <span role="status">{busy === 'search' ? '正在各平台的搜索框中输入关键词' :
-        picking ? '点「＋ 锚定」选片，再点可取消。选好后直接下载视频和文案。' : '打开搜索结果后，点击「选择视频」逐条锚定。'}</span>}
+      {pane === 'web' && !progress && <span role="status">{picking ? '点「＋ 锚定」选片，再点可取消。选好后直接下载视频和文案。' : '打开搜索结果后，点击「选择视频」逐条锚定。'}</span>}
     </div>
+
+    <KeepAlive show={pane === 'results'}>
+      <CollectionResults results={searched} keyword={keyword} platforms={platforms} busy={busy}
+        checked={checked} setChecked={setChecked} history={history} source={source} collect={ids => collect(undefined, ids)}
+        openPlatform={id => { switchPane('web'); selectPlatform(id, false); }} />
+    </KeepAlive>
 
     <div hidden={pane !== 'web'}>
       <div className="collector-platforms" role="group" aria-label="切换采集网页">
@@ -145,7 +162,7 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
             className={`publisher-platform-tab ${platform === item.id ? 'is-active' : ''}`}
             disabled={Boolean(busy)} onClick={() => selectPlatform(item.id)}>
             <span>{item.label}</span>
-            {result?.error ? <small className="collector-attention">需检查</small> : result && !count && <small>已提交搜索</small>}
+            {result?.error ? <small className="collector-attention">需检查</small> : result && !count && <small>{result.rows.length} 条结果</small>}
             {!!count && <small>已选 {count}</small>}
           </button>;
         })}
