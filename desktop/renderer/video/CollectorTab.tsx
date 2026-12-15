@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { VideoCollectionAnchor, VideoCollectionItem, VideoCollectionProgress, VideoSearchResult } from '../../shared';
 import { Icon, KeepAlive, readableError, shortTime } from '../ui';
 import { CollectionResults } from './CollectionResults';
@@ -8,7 +8,8 @@ import { usePlatformBrowser } from './usePlatformBrowser';
 const statusLabels = { collected: '视频已保存', 'video-unavailable': '未保存视频', 'copy-unavailable': '仅保存视频', failed: '读取失败' };
 type Pane = 'results' | 'web' | 'anchors' | 'history';
 
-export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBusyChange }: PlatformControls & {
+export function CollectorTab({ platforms, managePlatforms, navigation, overlay, notify, onBusyChange }: PlatformControls & {
+  navigation?: ReactNode;
   overlay: boolean;
   notify: (message: string) => void;
   onBusyChange: (value: boolean) => void;
@@ -16,6 +17,8 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
   const [pane, setPane] = useState<Pane>('web');
   const [query, setQuery] = useState('');
   const [excluded, setExcluded] = useState<string[]>([]);
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const scopeButton = useRef<HTMLButtonElement>(null);
   const [searched, setSearched] = useState<VideoSearchResult[]>([]);
   const [keyword, setKeyword] = useState('');
   const [checked, setChecked] = useState<string[]>([]);
@@ -30,6 +33,8 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
   } = usePlatformBrowser('collect', platforms, overlay || pane !== 'web', notify);
   const platform = active?.id ?? 'douyin';
   const targets = platforms.filter(item => !excluded.includes(item.id)).map(item => item.id);
+  const scopeLabel = !targets.length ? '选择平台' : targets.length === platforms.length ? '全部平台'
+    : targets.length === 1 ? platforms.find(item => item.id === targets[0])?.label : `已选 ${targets.length} 个平台`;
   const searchError = searched.find(item => item.platform === platform)?.error;
   const reportError = (reason: unknown) => notify(readableError(reason));
 
@@ -62,6 +67,7 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
   };
 
   const switchPane = (next: Pane) => {
+    setScopeOpen(false);
     setExpanded(false);
     setPane(next);
     panelRef.current?.scrollIntoView({ block: 'start' });
@@ -108,44 +114,56 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
     const next = await window.sydney.openVideoCollectionSource(item.platform, item.url);
     setViewState(next);
   });
-  const go = (action: 'home' | 'back' | 'reload') => void run('go', async () => {
-    setViewState(await window.sydney.videoCollectionViewGo(platform, action));
-  });
+  const webAction = (action: string) => {
+    if (action === 'search') return search([platform]);
+    if (action === 'home' || action === 'back' || action === 'reload') void run('go', async () => {
+      setViewState(await window.sydney.videoCollectionViewGo(platform, action));
+    });
+  };
   const copy = (text: string) => void navigator.clipboard.writeText(text).then(() => notify('已复制')).catch(reportError);
 
-  return <section className="collector-panel" ref={panelRef} aria-label="视频数据采集">
+  return <section className={`collector-panel${pane === 'web' ? ' is-browsing' : ''}`} ref={panelRef} aria-label="视频数据采集">
     <form className="collector-search" onSubmit={event => { event.preventDefault(); search(targets); }}>
-      <div className="collector-controls">
-        <input className="input" type="search" aria-label="跨平台搜索关键词" placeholder="输入关键词，跨平台查找视频"
-          disabled={Boolean(busy)} maxLength={120} value={query} onChange={event => setQuery(event.target.value)} />
-        <button className="button button-primary" disabled={Boolean(busy) || !targets.length || !query.trim()} type="submit">
-          {busy === 'search' ? '正在站内搜索…' : `搜索 ${targets.length} 个平台`}
+      {navigation}
+      <select className="input collector-pane" aria-label="查看采集内容" value={pane} disabled={Boolean(busy)}
+        onChange={event => switchPane(event.target.value as Pane)}>
+        <option value="web">平台网页</option>
+        <option value="results">搜索结果</option>
+        <option value="anchors">待确认 {anchors.length}</option>
+        <option value="history">采集记录 {history.length}</option>
+      </select>
+      <input className="input" type="search" aria-label="跨平台搜索关键词" placeholder="输入关键词，跨平台查找视频"
+        disabled={Boolean(busy)} maxLength={120} value={query} onChange={event => setQuery(event.target.value)} />
+      <div className="collector-scope" onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setScopeOpen(false);
+      }} onKeyDown={event => {
+        if (event.key === 'Escape') { setScopeOpen(false); scopeButton.current?.focus(); }
+      }}>
+        <button ref={scopeButton} type="button" className="input collector-scope-trigger" disabled={Boolean(busy)}
+          aria-label={`搜索范围：${scopeLabel}`} aria-expanded={scopeOpen} onClick={() => setScopeOpen(!scopeOpen)}>
+          {scopeLabel}
         </button>
-        <button className="button button-secondary" type="button" disabled={Boolean(busy)} onClick={managePlatforms}>添加 / 管理平台</button>
+        {scopeOpen && <div className="publisher-targets" role="group" aria-label="搜索平台" tabIndex={-1}>
+          <button type="button" className="button button-quiet button-small" onClick={() => setExcluded([])}>全选</button>
+          {platforms.map(item => <label key={item.id} className={targets.includes(item.id) ? 'is-checked' : ''}>
+            <input type="checkbox" checked={targets.includes(item.id)}
+              onChange={() => setExcluded(current => current.includes(item.id)
+                ? current.filter(value => value !== item.id) : [...current, item.id])} />
+            {item.label}
+          </label>)}
+          <button className="button button-quiet button-small" type="button" onClick={() => { setScopeOpen(false); managePlatforms(); }}>添加 / 管理平台</button>
+        </div>}
       </div>
-      <div className="publisher-targets" aria-label="搜索平台">
-        <span>搜索范围</span>
-        {platforms.map(item => <label key={item.id} className={targets.includes(item.id) ? 'is-checked' : ''}>
-          <input type="checkbox" disabled={Boolean(busy)} checked={targets.includes(item.id)}
-            onChange={() => setExcluded(current => current.includes(item.id)
-              ? current.filter(value => value !== item.id) : [...current, item.id])} />
-          {item.label}
-        </label>)}
-      </div>
+      <button className="button button-primary" disabled={Boolean(busy) || !targets.length || !query.trim()} type="submit">
+        {busy === 'search' ? '正在站内搜索…' : `搜索 ${targets.length} 个平台`}
+      </button>
     </form>
 
-    <div className="collector-controls" role="group" aria-label="查看采集内容">
-      {([['results', '搜索结果'], ['web', '平台网页'], ['anchors', `待确认 ${anchors.length}`], ['history', `采集记录 ${history.length}`]] as const)
-        .map(([key, label]) => <button key={key} type="button" className="button button-quiet button-small"
-          aria-pressed={pane === key} disabled={Boolean(busy)} onClick={() => switchPane(key)}>{label}</button>)}
-      <span className="flow-spacer" />
-      {progress && <span className="collector-progress" role="status">
-        正在采集 {progress.index}/{progress.total}
-        {progress.segments && (progress.segments.completed === progress.segments.total
-          ? ' · 正在合并视频' : ` · 已下载 ${progress.segments.completed}/${progress.segments.total}`)} · {progress.title}
-      </span>}
-      {pane === 'web' && !progress && <span role="status">{picking ? '点「＋ 锚定」选片，再点可取消。选好后直接下载视频和文案。' : '打开搜索结果后，点击「选择视频」逐条锚定。'}</span>}
-    </div>
+    {progress && <span className="collector-progress" role="status">
+      正在采集 {progress.index}/{progress.total}
+      {progress.segments && (progress.segments.completed === progress.segments.total
+        ? ' · 正在合并视频' : ` · 已下载 ${progress.segments.completed}/${progress.segments.total}`)} · {progress.title}
+    </span>}
 
     <KeepAlive show={pane === 'results'}>
       <CollectionResults results={searched} keyword={keyword} platforms={platforms} busy={busy}
@@ -153,32 +171,28 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
         openPlatform={id => { switchPane('web'); selectPlatform(id, false); }} />
     </KeepAlive>
 
-    <div hidden={pane !== 'web'}>
-      <div className="collector-platforms" role="group" aria-label="切换采集网页">
-        {platforms.map(item => {
-          const result = searched.find(entry => entry.platform === item.id);
-          const count = anchors.filter(entry => entry.platform === item.id).length;
-          return <button key={item.id} type="button" aria-pressed={platform === item.id}
-            className={`publisher-platform-tab ${platform === item.id ? 'is-active' : ''}`}
-            disabled={Boolean(busy)} onClick={() => selectPlatform(item.id)}>
-            <span>{item.label}</span>
-            {result?.error ? <small className="collector-attention">需检查</small> : result && !count && <small>{result.rows.length} 条结果</small>}
-            {!!count && <small>已选 {count}</small>}
-          </button>;
-        })}
-      </div>
-      <div className="publisher-browser-slot">
+    <div className="publisher-browser-slot" hidden={pane !== 'web'}>
         <div className={`publisher-browser${showExpanded ? ' is-expanded' : ''}`}>
           <div className="site-bar publisher-toolbar" role="group" aria-label="采集窗口工具栏">
-            {showExpanded && <select className="input" aria-label="切换采集平台" value={platform} disabled={Boolean(busy)}
+            <select className="input" aria-label="切换采集平台" value={platform} disabled={Boolean(busy)}
               onChange={event => selectPlatform(event.target.value)}>
-              {platforms.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-            </select>}
-            <button type="button" className="button button-quiet button-small" disabled={Boolean(busy) || !viewState?.canGoBack} onClick={() => go('back')}>后退</button>
-            <button type="button" className="button button-quiet button-small" disabled={Boolean(busy)} onClick={() => go('reload')}>刷新</button>
-            <button type="button" className="button button-quiet button-small" disabled={Boolean(busy)} onClick={() => go('home')}>首页</button>
-            <button type="button" className="button button-quiet button-small"
-              disabled={Boolean(busy) || !query.trim()} onClick={() => search([platform])}>只搜当前平台</button>
+              {platforms.map(item => {
+                const result = searched.find(entry => entry.platform === item.id);
+                const count = anchors.filter(entry => entry.platform === item.id).length;
+                return <option key={item.id} value={item.id}>{item.label}
+                  {result?.error ? ' · 需检查' : result && !count ? ` · ${result.rows.length} 条结果` : ''}
+                  {count ? ` · 已选 ${count}` : ''}
+                </option>;
+              })}
+            </select>
+            <select className="input collector-actions" aria-label="网页操作" value="" disabled={Boolean(busy)}
+              onChange={event => webAction(event.target.value)}>
+              <option value="" disabled>网页操作</option>
+              <option value="back" disabled={!viewState?.canGoBack}>后退</option>
+              <option value="reload">刷新</option>
+              <option value="home">首页</option>
+              <option value="search" disabled={!query.trim()}>只搜当前平台</option>
+            </select>
             <span className="collector-page-title" title={progress?.title || viewState?.url}>
               {progress ? progress.title : viewState?.loading ? '正在载入…' : viewState?.title || active?.label}
             </span>
@@ -187,7 +201,8 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
               <Icon name={showExpanded ? 'x' : 'window'} size={14} />{showExpanded ? '收起网页' : '展开网页'}
             </button>
             <button type="button" className="button button-secondary button-small" disabled={Boolean(busy) || !active}
-              aria-pressed={picking} onClick={() => void run('picker', () => enablePicker(!picking))}>{picking ? '退出选片' : '选择视频'}</button>
+              title="点击网页中的「＋ 锚定」选片，再点可取消" aria-pressed={picking}
+              onClick={() => void run('picker', () => enablePicker(!picking))}>{picking ? '退出选片' : '选择视频'}</button>
             <button type="button" className="button button-secondary button-small" disabled={Boolean(busy) || !anchors.length}
               onClick={() => switchPane('anchors')} aria-live="polite">核对已选 {anchors.length}</button>
             <button type="button" className="button button-primary button-small" disabled={Boolean(busy) || !anchors.length}
@@ -205,7 +220,6 @@ export function CollectorTab({ platforms, managePlatforms, overlay, notify, onBu
             <p className="site-stage-hint">正在打开{active?.label}…</p>
           </div>
         </div>
-      </div>
     </div>
 
     {pane === 'anchors' && <>

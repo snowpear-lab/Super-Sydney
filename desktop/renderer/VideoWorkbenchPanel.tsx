@@ -633,7 +633,7 @@ export default function VideoWorkbenchPanel({
 
   return (
     <section className="native-content video-panel video-workbench-panel video-studio" aria-label="视频工作台">
-      <header className="ww-page-header">
+      {activeTab !== 'collect' && <header className="ww-page-header">
         <div>
           <p className="eyebrow">内容工作区</p>
           <h1>视频工作台</h1>
@@ -648,9 +648,9 @@ export default function VideoWorkbenchPanel({
             </button>
           )}
         </div>
-      </header>
+      </header>}
 
-      <nav className="ww-nav-dock" aria-label="视频工作台分区">
+      {activeTab !== 'collect' && <nav className="ww-nav-dock" aria-label="视频工作台分区">
         <Tabs
           label="视频工作台分区"
           value={activeTab}
@@ -661,7 +661,7 @@ export default function VideoWorkbenchPanel({
             count: item.value === 'produce' ? projects.length : item.value === 'publish' ? readyVideosCount || undefined : undefined
           }))}
         />
-      </nav>
+      </nav>}
 
       {visitedTabs.includes('produce') && (
         <KeepAlive show={activeTab === 'produce'}>
@@ -1184,6 +1184,12 @@ export default function VideoWorkbenchPanel({
       )}
       {visitedTabs.includes('collect') && <KeepAlive show={activeTab === 'collect'}>
         <CollectorTab platforms={platforms} managePlatforms={managePlatforms}
+          navigation={<select className="input collector-section" aria-label="视频工作台分区" value={activeTab}
+            onChange={event => setActiveTab(event.target.value as VideoTab)}>
+            {VIDEO_TABS.map(item => <option key={item.value} value={item.value}>
+              {item.label}{item.value === 'produce' ? ` ${projects.length}` : item.value === 'publish' ? ` ${readyVideosCount}` : ''}
+            </option>)}
+          </select>}
           overlay={overlay || settingsOpen || activeTab !== 'collect'} notify={notify} onBusyChange={setCollectorBusy} />
       </KeepAlive>}
       {settingsOpen && <PlatformSettings platforms={platforms} onClose={closeSettings}

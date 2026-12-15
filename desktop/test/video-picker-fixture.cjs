@@ -310,13 +310,33 @@ async function verifyDownload(directory) {
     await until(() => evaluate(`!!${button(label)} && !${button(label)}.disabled`), label);
     await evaluate(`${button(label)}.click()`);
   };
+  const pane = label => `Array.from(document.querySelectorAll('.collector-pane option')).some(option => option.textContent === '${label}')`;
+  const returnToWeb = async () => {
+    await until(() => evaluate(`${pane('平台网页')} && !document.querySelector('.collector-pane').disabled`), '平台网页');
+    await evaluate(`(() => {
+      const select = document.querySelector('.collector-pane');
+      select.value = 'web';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+  };
   try {
     window.setIgnoreMouseEvents(true);
     window.showInactive();
-    await window.loadURL('data:text/html,<style>.publisher-stage{height:400px}</style><body></body>');
+    await window.loadURL('data:text/html,<!doctype html><body class="workspace"></body>');
+    await window.webContents.insertCSS(fs.readFileSync(path.join(__dirname, '../styles.css'), 'utf8').trimStart());
     await evaluate(fs.readFileSync(path.join(directory, 'renderer/index.js'), 'utf8'));
     await activate('选择视频');
     await until(() => window.contentView.children.length && !view.state().loading && view.state().url === search, '加载采集网页');
+    const viewport = window.contentView.children[0];
+    const height = viewport.getBounds().height;
+    assert.ok(height >= window.getContentSize()[1] - 160, `网页可用高度 ${height}`);
+    await activate('全部平台');
+    await until(() => viewport.getBounds().height < height, '展开搜索范围时网页让出空间');
+    await evaluate(`document.querySelector('.collector-scope input').click()`);
+    await until(() => evaluate(`!!${button('搜索 3 个平台')}`), '多选搜索范围');
+    await activate('全选');
+    await activate('全部平台');
+    await until(() => viewport.getBounds().height === height, '收起搜索范围后恢复网页高度');
     const contents = window.contentView.children[0].webContents;
     contents.debugger.attach();
     const clickAnchor = async (left = 30) => {
@@ -348,16 +368,16 @@ async function verifyDownload(directory) {
       assert.deepEqual(fs.readFileSync(item.videoPath), fs.readFileSync(sample));
       assert.equal(item.videoPath.replace(/\.mp4$/, '.txt'), item.copyPath);
       assert.ok(await evaluate(`!!${button('定位视频文件')}`));
-      await activate('平台网页');
+      await returnToWeb();
       await clickAnchor(270);
       await activate('下载视频和文案');
-      await until(() => evaluate(`!!${button('采集记录 2')}`), '从当前作品弹窗直接采集');
+      await until(() => evaluate(pane('采集记录 2')), '从当前作品弹窗直接采集');
       const [modalItem] = await evaluate('window.sydney.listVideoCollection()');
       assert.equal(modalItem.url, 'https://www.douyin.com/video/7461234567890123481');
       assert.equal(modalItem.status, 'collected', modalItem.error);
       assert.equal(fs.readFileSync(modalItem.copyPath, 'utf8'), '弹窗文案\n');
       assert.deepEqual(inspected, [search, source]);
-      await activate('平台网页');
+      await returnToWeb();
       await until(() => view.state().visible, '返回平台网页');
       await contents.executeJavaScript(`document.querySelector('[role="dialog"]').remove(); history.replaceState({}, '', '/search/edit');`);
       await clickAnchor(510);
@@ -372,7 +392,7 @@ async function verifyDownload(directory) {
       assert.equal(fs.readFileSync(failed.copyPath, 'utf8'), '只有卡片标题 #视频\n');
       assert.ok(await evaluate(`document.body.innerText.includes('已用作品标题保存 TXT')`));
       await activate('重试此条');
-      await until(() => evaluate(`!!${button('待确认 0')} && !${button('重试此条')}`), '刷新详情后直接下载并移除待确认锚点');
+      await until(() => evaluate(`${pane('待确认 0')} && !${button('重试此条')}`), '刷新详情后直接下载并移除待确认锚点');
       assert.deepEqual(inspected, [search, source, retryPage]);
       assert.deepEqual(requested, [media, media, restricted, refreshed]);
       assert.deepEqual(detached, []);
@@ -382,12 +402,12 @@ async function verifyDownload(directory) {
       assert.equal(retried.status, 'collected', retried.error);
       assert.equal(retried.copyPath, failed.copyPath);
       assert.deepEqual(fs.readFileSync(retried.videoPath), fs.readFileSync(sample));
-      await activate('平台网页');
+      await returnToWeb();
       await until(() => view.state().visible, '返回选片页');
       await contents.executeJavaScript(`document.querySelector('[role="dialog"]').remove(); history.replaceState({}, '', '/search/edit');`);
       await clickAnchor(750);
       await activate('下载视频和文案');
-      await until(() => evaluate(`!!${button('采集记录 4')}`), '下载动态播放器的画面和声音', 12000);
+      await until(() => evaluate(pane('采集记录 4')), '下载动态播放器的画面和声音', 12000);
       const [split] = await evaluate('window.sydney.listVideoCollection()');
       assert.equal(split.url, splitPage);
       assert.equal(split.status, 'collected', `${split.error} ${JSON.stringify(requested)}`);
@@ -407,7 +427,7 @@ async function verifyDownload(directory) {
       await assert.rejects(remuxCollectedVideo(input, 'mov', rejected, { ...expected, second: input }), /同一作品/);
       await assert.rejects(remuxCollectedVideo(input, 'mov', rejected, { ...expected, seconds: 30 }), /时长或分辨率/);
       assert.equal(fs.existsSync(rejected), false);
-      await activate('平台网页');
+      await returnToWeb();
       await until(() => view.state().visible, '返回采集网页');
       await verifyXhs(registry, view, window, evaluate, sample);
       assert.deepEqual(detached, []);

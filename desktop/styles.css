@@ -3729,18 +3729,36 @@ body, .app-shell, .workspace, .main-scroll, .titlebar { background: var(--bg); }
 .publisher-platform-tab { min-width: 0; overflow-wrap: anywhere; text-align: start; }
 .publisher-platform-tab small { flex: none; }
 .publisher-toolbar select.input { max-width: min(240px, 100%); }
-.video-platform-form, .video-platform-form label, .collector-panel, .collector-search, .collector-copy { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 8px; }
+.video-platform-form, .video-platform-form label, .collector-panel, .collector-copy { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 8px; }
 .video-platform-form { gap: 14px; }
 .video-platform-form label { gap: 5px; color: var(--ink-soft); font-size: 13px; }
 .video-platform-form small, .collector-list small { color: var(--muted); font-size: 12px; }
-.collector-panel { gap: 12px; scroll-margin-block-start: 70px; }
-.collector-search { gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
-.collector-controls, .collector-platforms { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; font-size: 12px; color: var(--muted); }
-.collector-controls > input.input { flex: 1 1 320px; min-width: 0; }
-.collector-controls .button[aria-pressed="true"] { background: var(--primary-soft); color: var(--primary); }
-.collector-platforms { margin-block-end: 8px; }
-.collector-platforms .publisher-platform-tab { min-height: 36px; padding-block: 6px; }
-.collector-platforms .publisher-platform-tab .collector-attention { background: var(--warning-soft); color: var(--warning-ink); }
+.main-content-wide:has(> .keep-alive:not([hidden]) .video-studio > .keep-alive:not([hidden]) > .collector-panel) {
+  max-width: none; padding: 8px 12px;
+}
+.main-content-wide:has(> .keep-alive:not([hidden]) .video-studio > .keep-alive:not([hidden]) > .collector-panel.is-browsing) {
+  height: 100%;
+  & > .keep-alive:not([hidden]), & .video-studio, & .video-studio > .keep-alive:not([hidden]) { height: 100%; }
+  & .video-studio { grid-template-rows: minmax(0, 1fr); }
+}
+.collector-panel.is-browsing { display: flex; flex-direction: column; height: 100%; min-height: 360px; gap: 6px; }
+.collector-panel .publisher-browser-slot { height: auto; min-height: 0; flex: 1; }
+.collector-panel .publisher-browser:not(.is-expanded) { gap: 6px; }
+.collector-panel .publisher-toolbar { padding: 4px 6px; gap: 5px; }
+.collector-panel .publisher-toolbar select.input { max-width: 155px; }
+.collector-panel .publisher-toolbar .collector-actions { width: 96px; }
+.collector-panel .publisher-toolbar .button { padding-inline: 8px; }
+.collector-search { display: grid; grid-template-columns: auto minmax(0, 1fr) 126px auto; gap: 6px; align-items: center; }
+.collector-search:has(.collector-section) { grid-template-columns: 112px 124px minmax(0, 1fr) 126px auto; }
+.collector-search .input, .collector-search > .button { min-width: 0; height: 34px; min-height: 34px; padding-block: 5px; font-size: 13px; }
+.collector-search .collector-section { color: var(--primary); font-weight: 600; background-color: var(--primary-soft); border-color: var(--primary-line); }
+.collector-scope { display: contents; }
+.collector-scope-trigger { overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; padding-right: 27px; background: var(--surface) var(--select-chevron) no-repeat right 10px center; }
+.collector-scope-trigger[aria-expanded="true"] { border-color: var(--primary); }
+.collector-scope .publisher-targets { grid-column: 1 / -1; grid-row: 2; max-height: 24vh; overflow: auto; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
+.collector-scope .publisher-targets .button { min-height: 30px; }
+.collector-scope .publisher-targets .button:last-child { margin-left: auto; }
+.collector-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; font-size: 12px; color: var(--muted); }
 .collector-warning { align-items: center; justify-content: space-between; overflow-wrap: anywhere; }
 .collector-warning .button { flex: none; }
 .collector-progress { font-variant-numeric: tabular-nums; }
