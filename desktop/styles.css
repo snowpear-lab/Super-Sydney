@@ -3773,6 +3773,17 @@ body, .app-shell, .workspace, .main-scroll, .titlebar { background: var(--bg); }
 .collector-copy p { margin: 0; white-space: pre-wrap; line-height: 1.65; }
 .collector-results { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere; }
 .collector-results .collector-issue { color: var(--warning-ink); background: var(--warning-soft); white-space: normal; text-align: left; }
+.collector-topics { padding: 8px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.collector-topics strong { color: var(--ink); font-size: 14px; }
+.collector-topics ol { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 244px), 1fr)); gap: 16px; list-style: none; margin: 8px 0 4px; padding: 10px 0 0; border-top: 1px solid var(--line); }
+.collector-topics li { display: flex; flex-direction: column; min-width: 0; gap: 6px; }
+.collector-topics p { margin: 0; color: var(--ink-soft); font-size: 13px; line-height: 1.55; }
+.collector-topics .collector-hook { color: var(--primary); }
+.collector-topics li .collector-controls { margin-top: auto; }
+.collector-topics details { color: var(--muted); font-size: 12px; }
+.collector-topics summary { cursor: pointer; width: fit-content; }
+.collector-topics details button { display: block; background: none; color: var(--primary); padding: 5px 0; font: inherit; border: 0; text-align: left; }
+.collector-topics details button:hover, .collector-topics summary:hover { text-decoration: underline; }
 .collector-filters { gap: 12px; }
 .collector-filters label { display: flex; gap: 6px; align-items: center; }
 .collector-filters .input { width: auto; padding-block: 6px; font-size: 13px; }

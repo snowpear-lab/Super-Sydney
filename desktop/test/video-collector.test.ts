@@ -519,6 +519,10 @@ test('只批量采集本次搜索勾选的作品，不混入网页锚点；搜�
   const results = await collector.search(['douyin', 'bilibili'], '测试');
   const [one, two] = results.flatMap(result => result.rows.map(row => row.id));
   const run = (ids: string[]) => collector.collect(ids, () => {}, 'results');
+  assert.deepEqual(collector.searchRows([two, one, one]).map(item => item.title), ['乙', '甲']);
+  assert.throws(() => collector.searchRows([]), /1–60/);
+  assert.throws(() => collector.searchRows(Array(61).fill(one)), /1–60/);
+  assert.throws(() => collector.searchRows([one, manual.id]), /失效/);
   await assert.rejects(run([]), /勾选/);
   await assert.rejects(run(Array(61).fill(one)), /勾选/);
   await assert.rejects(run([one, manual.id]), /失效/);
@@ -530,8 +534,10 @@ test('只批量采集本次搜索勾选的作品，不混入网页锚点；搜�
   assert.deepEqual(inspected, [second.url, first.url]);
   assert.deepEqual(collector.selection(), [manual]);
   collector.clear('bilibili');
+  assert.throws(() => collector.searchRows([two]), /失效/);
   await assert.rejects(run([two]), /失效/);
   await collector.search(['shipinhao'], '新搜索');
+  assert.throws(() => collector.searchRows([one]), /失效/);
   await assert.rejects(run([one]), /失效/);
 });
 

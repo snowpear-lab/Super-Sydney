@@ -8,11 +8,12 @@ import { usePlatformBrowser } from './usePlatformBrowser';
 const statusLabels = { collected: '视频已保存', 'video-unavailable': '未保存视频', 'copy-unavailable': '仅保存视频', failed: '读取失败' };
 type Pane = 'results' | 'web' | 'anchors' | 'history';
 
-export function CollectorTab({ platforms, managePlatforms, navigation, overlay, notify, onBusyChange }: PlatformControls & {
+export function CollectorTab({ platforms, managePlatforms, navigation, overlay, notify, onBusyChange, onTopicAdopt }: PlatformControls & {
   navigation?: ReactNode;
   overlay: boolean;
   notify: (message: string) => void;
   onBusyChange: (value: boolean) => void;
+  onTopicAdopt: (idea: string) => void;
 }) {
   const [pane, setPane] = useState<Pane>('web');
   const [query, setQuery] = useState('');
@@ -171,6 +172,7 @@ export function CollectorTab({ platforms, managePlatforms, navigation, overlay, 
     <KeepAlive show={pane === 'results'}>
       <CollectionResults results={searched} keyword={keyword} platforms={platforms} busy={busy}
         checked={checked} setChecked={setChecked} history={history} source={source} collect={ids => collect(undefined, ids)}
+        copy={copy} onTopicAdopt={onTopicAdopt}
         openPlatform={id => { switchPane('web'); selectPlatform(id, false); }} />
     </KeepAlive>
 

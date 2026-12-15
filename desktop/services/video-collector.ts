@@ -278,6 +278,15 @@ export class VideoCollector {
     return [...this.anchors.values()];
   }
 
+  searchRows(ids: string[]): VideoSearchRow[] {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 60) throw new Error('每次请勾选 1–60 条作品');
+    return [...new Set(ids)].map(id => {
+      const row = this.searchResults.get(id);
+      if (!row) throw new Error('搜索结果已失效，请重新搜索');
+      return row;
+    });
+  }
+
   private refreshPreviousIds(): void {
     this.previousIds.clear();
     const platforms = new Map(this.registry.list().map(config => [config.id, config]));
@@ -356,10 +365,11 @@ export class VideoCollector {
 
   async collect(ids: string[], report: (progress: VideoCollectionProgress) => void, source: 'anchors' | 'results' = 'anchors'): Promise<VideoCollectionItem[]> {
     this.requireIdle();
+    if (source === 'results') return this.collectWorks(this.searchRows(ids), report);
     if (!Array.isArray(ids) || !ids.length || ids.length > 60) throw new Error('每次请勾选 1–60 条作品');
     const selected = [...new Set(ids)].map(id => {
-      const item = (source === 'results' ? this.searchResults : this.anchors).get(id);
-      if (!item) throw new Error(source === 'results' ? '搜索结果已失效，请重新搜索' : '锚点已失效，请重新锚定并确认选择');
+      const item = this.anchors.get(id);
+      if (!item) throw new Error('锚点已失效，请重新锚定并确认选择');
       return item;
     });
     return this.collectWorks(selected, report);

@@ -1,8 +1,6 @@
 import { createRoot } from 'react-dom/client';
-import { CollectorTab } from '../renderer/video/CollectorTab';
+import VideoWorkbenchPanel from '../renderer/VideoWorkbenchPanel';
 
-const noop = () => {};
-void window.sydney.listVideoPlatforms().then(platforms => {
-  createRoot(document.body).render(<CollectorTab platforms={platforms} overlay={false} onBusyChange={noop}
-    managePlatforms={noop} notify={message => { document.title = message; }} />);
-});
+createRoot(document.body).render(<main className="main-content main-content-wide">
+  <div className="keep-alive"><VideoWorkbenchPanel notify={message => { document.title = message; }} /></div>
+</main>);

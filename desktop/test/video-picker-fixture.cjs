@@ -1,4 +1,4 @@
-const { app, BrowserWindow, session } = require('electron');
+const { app, BrowserWindow, ipcMain, session } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -265,7 +265,12 @@ async function verifyDownload(directory) {
   app.on('web-contents-created', (_event, contents) => contents.on('console-message', log));
   window.webContents.on('console-message', log);
   const registry = new VideoPlatformRegistry(directory);
-  const ctx = { dataDir: directory, window: () => window, lastPages: { get: () => search, set() {}, forget() {} } };
+  process.env.WEWRITE_HOME = directory;
+  process.env.SYDNEY_LLM_BASE_URL = 'https://model.invalid/v1';
+  ipcMain.handle('video:list', () => []);
+  const model = { llmEnabled: false, calls: 0 };
+  const ctx = { dataDir: directory, window: () => window, lastPages: { get: () => search, set() {}, forget() {} },
+    settings: { read: () => model }, llmApiKey: () => 'fixture' };
   const view = new VideoPublisherView(ctx, registry, 'video-collect');
   registerVideoCollectorIpc(ctx, registry, new VideoPublisherView(ctx, registry), view);
   const inspected = [];
@@ -314,6 +319,11 @@ async function verifyDownload(directory) {
     return new Response(`<!doctype html><meta charset="utf-8">${page}`, { headers: { 'content-type': 'text/html' } });
   });
   session.defaultSession.protocol.handle('https', request => {
+    if (request.url === 'https://model.invalid/v1/chat/completions') {
+      model.calls++;
+      const topics = [{ title: '海边逆光怎么拍出层次？', angle: '在同一机位比较两种曝光。', hook: '别急着按快门。', sources: [1, 2] }];
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ topics }) } }] });
+    }
     detached.push(request.url);
     return new Response(null, { status: 403 });
   });
@@ -338,6 +348,7 @@ async function verifyDownload(directory) {
     await window.loadURL('data:text/html,<!doctype html><body class="workspace"></body>');
     await window.webContents.insertCSS(fs.readFileSync(path.join(__dirname, '../styles.css'), 'utf8').trimStart());
     await evaluate(fs.readFileSync(path.join(directory, 'renderer/index.js'), 'utf8'));
+    await activate('数据采集');
     await activate('选择视频');
     await until(() => window.contentView.children.length && !view.state().loading && view.state().url === search, '加载采集网页');
     const viewport = window.contentView.children[0];
@@ -446,7 +457,7 @@ async function verifyDownload(directory) {
       assert.deepEqual(detached, []);
     }
     platform.protocol.unhandle('https');
-    await verifySearch(registry, view, window, evaluate, activate, sample);
+    await verifySearch(registry, view, window, evaluate, activate, sample, model);
     assert.deepEqual(detached, []);
   } catch (error) {
     console.error(view.state(), inspected, await evaluate('document.title + document.body.innerText'));
@@ -465,7 +476,7 @@ async function verifyDownload(directory) {
   }
 }
 
-async function verifySearch(registry, view, window, evaluate, activate, sample) {
+async function verifySearch(registry, view, window, evaluate, activate, sample, model) {
   const pages = {
     douyin: `<article data-e2e="search-card-item" data-aweme-id="7461234567890123490">
       <h3>夏日海边取景技巧</h3><div class="author">海风</div>
@@ -536,11 +547,44 @@ async function verifySearch(registry, view, window, evaluate, activate, sample) 
     assert.match(rows[2], /日落时分的海边[\s\S]*1,551/);
     assert.doesNotMatch(rows[3], /600/);
     assert.deepEqual(visits, []);
+    const topics = () => evaluate(`document.querySelector('.collector-topics')?.innerText`);
+    assert.match(await topics(), /热点选题[\s\S]*2 条相关作品/);
+    assert.equal(await evaluate(`document.querySelectorAll('.collector-topics li').length`), 3);
+    assert.equal(model.calls, 0);
+    await evaluate(`document.querySelector('.collector-topics summary').click()`);
+    assert.match(await topics(), /海边拍摄指南 · 播放 235,000/);
+    assert.match(await topics(), /夏日海边取景技巧 · 互动 12,628/);
+    await evaluate(`document.querySelector('.collector-topics summary').click()`);
+    await activate('收起');
+    assert.equal(await evaluate(`document.querySelectorAll('.collector-topics li').length`), 0);
+    await activate('展开');
+    await activate('AI 提炼选题');
+    await until(async () => (await topics()).includes('允许调用内容模型'), '未开启内容模型时保留本地选题');
+    assert.match(await topics(), /海边 · 拍摄/);
+    assert.equal(model.calls, 0);
+    model.llmEnabled = true;
+    await activate('AI 提炼选题');
+    await until(async () => (await topics()).includes('别急着按快门'), 'AI 提炼检索结果');
+    assert.equal(model.calls, 1);
+    await activate('用于视频');
+    const seed = `document.querySelector('.video-create-grow input').value`;
+    await until(() => evaluate(`${seed}.includes('别急着按快门')`), '选题带入视频制作');
+    assert.match(await evaluate(seed), /海边逆光怎么拍出层次.*同一机位/);
+    await input('.video-create-grow input', '已有选题');
+    await activate('数据采集');
+    assert.match(await topics(), /别急着按快门/);
+    await evaluate(`window.confirm = () => { document.title = '取消替换'; return false; }; void 0`);
+    await activate('用于视频');
+    assert.equal(await evaluate('document.title'), '取消替换');
+    assert.equal(await evaluate(seed), '已有选题');
     await activate('评论');
     await input('.collector-filters input[min="0"]', '51');
     assert.equal((await table()).length, 2);
+    assert.doesNotMatch(await topics(), /别急着按快门/);
+    assert.equal(model.calls, 1);
     await input('.collector-filters input[max]', '61');
     assert.match(await evaluate('document.body.innerText'), /1–60/);
+    assert.equal(await topics(), undefined);
     await input('.collector-filters input[max]', '1');
     assert.equal((await table()).length, 1);
     await evaluate(`document.querySelector('.collector-table tbody input').click()`);
@@ -575,6 +619,14 @@ async function verifySearch(registry, view, window, evaluate, activate, sample) 
       assert.deepEqual(visits.slice(beforeBili), ['/video/BV123', '/video/BV123']);
       verifySplitFile(retried.videoPath);
     }
+    await evaluate(`(() => {
+      const select = document.querySelector('.collector-pane');
+      select.value = 'results';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await evaluate(`document.querySelector('.collector-topics summary').click()`);
+    await evaluate(`document.querySelector('.collector-topics details button').click()`);
+    await until(() => view.state().visible && view.state().url.endsWith('/video/7461234567890123490'), '从选题打开对应的参考作品');
   } finally {
     for (const partition of partitions) partition.protocol.unhandle('https');
   }

@@ -1,8 +1,10 @@
-import { app, ipcMain, shell } from 'electron';
+import { app, ipcMain, net, shell } from 'electron';
 import type { AppContext } from '../app-context';
 import type { SiteViewBounds, VideoCollectionItem, VideoCollectionProgress, VideoPlatformConfigInput } from '../shared';
+import { videoApiConfig } from './content-support';
 import { VideoCollector } from '../services/video-collector';
 import { remuxCollectedVideo, resolveFfmpeg } from '../services/video-render';
+import { summarizeVideoSearchResults } from '../services/video-topic-summary';
 import { hasXhsWatermark } from '../services/xhs-video-watermark';
 import type { VideoPlatformRegistry } from '../services/video-platforms';
 import type { VideoPublisherView } from '../services/video-publisher-view';
@@ -53,6 +55,12 @@ export function registerVideoCollectorIpc(
     view.refreshPicker();
     try { return await search; } finally { view.refreshPicker(); }
   });
+  ipcMain.handle('video-collect:topics:summarize', async (_event, ids: string[]) =>
+    summarizeVideoSearchResults(
+      collector.searchRows(ids),
+      videoApiConfig(ctx),
+      (input, init) => net.fetch(input as string, init)
+    ));
   ipcMain.handle('video-collect:picker', (_event, enabled: boolean) => {
     collector.setPicker(enabled);
     view.refreshPicker();

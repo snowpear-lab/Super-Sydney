@@ -394,6 +394,12 @@ export type VideoSearchStats = {
 };
 export type VideoSearchRow = VideoCollectionAnchor & { stats: VideoSearchStats };
 export type VideoSearchResult = { platform: string; error: string; rows: VideoSearchRow[] };
+export type VideoTopicSummary = {
+  title: string;
+  angle: string;
+  hook?: string;
+  sourceIds: string[];
+};
 export type VideoPickerState = {
   platform: string;
   hosts: string[];
@@ -1577,6 +1583,7 @@ export interface SydneyApi {
   videoCollectionViewGo(platform: string, action: 'home' | 'back' | 'reload'): Promise<VideoCollectionViewState>;
   openVideoCollectionSource(platform: string, url: string): Promise<VideoCollectionViewState>;
   searchVideoPlatforms(platforms: string[], query: string): Promise<VideoSearchResult[]>;
+  summarizeVideoTopics(ids: string[]): Promise<VideoTopicSummary[]>;
   collectVideoResults(ids: string[]): Promise<VideoCollectionItem[]>;
   setVideoPicker(enabled: boolean): Promise<VideoCollectionAnchor[]>;
   removeVideoAnchors(ids: string[]): Promise<void>;

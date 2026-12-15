@@ -387,6 +387,15 @@ export default function VideoWorkbenchPanel({
     return next;
   };
 
+  const adoptSearchTopic = (idea: string) => {
+    if (busy) return notify('请等待当前任务结束后再使用选题');
+    if (createSeed.trim() && createSeed !== idea && !window.confirm('替换新建视频栏里已填写的选题？')) return;
+    setCreateWorkflow('script-to-video');
+    setCreateSeed(idea);
+    setActiveTab('produce');
+    notify('已填入新视频选题，可编辑后再新建');
+  };
+
   const createProject = () => void run('create', async () => {
     if (dirty && !window.confirm('当前视频有未保存的修改，新建并切换后这些修改会丢失。继续？')) return;
     const created = await window.sydney.createVideoProject(createPlatform, createSeed);
@@ -1183,7 +1192,7 @@ export default function VideoWorkbenchPanel({
         </KeepAlive>
       )}
       {visitedTabs.includes('collect') && <KeepAlive show={activeTab === 'collect'}>
-        <CollectorTab platforms={platforms} managePlatforms={managePlatforms}
+        <CollectorTab platforms={platforms} managePlatforms={managePlatforms} onTopicAdopt={adoptSearchTopic}
           navigation={<select className="input collector-section" aria-label="视频工作台分区" value={activeTab}
             onChange={event => setActiveTab(event.target.value as VideoTab)}>
             {VIDEO_TABS.map(item => <option key={item.value} value={item.value}>

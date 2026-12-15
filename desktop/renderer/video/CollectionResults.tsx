@@ -1,12 +1,13 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { VideoCollectionAnchor, VideoCollectionItem, VideoPlatformConfigView, VideoSearchResult } from '../../shared';
 import { filterVideoResults, type VideoSearchMetric } from '../../services/video-search-stats';
 import { EmptyState } from '../ui';
+import { SearchTopics } from './SearchTopics';
 
 const metrics = { heat: '热度', likes: '点赞', comments: '评论', favorites: '收藏' };
 const keys = Object.keys(metrics) as VideoSearchMetric[];
 
-export function CollectionResults({ results, keyword, platforms, busy, checked, setChecked, history, source, collect, openPlatform }: {
+export function CollectionResults({ results, keyword, platforms, busy, checked, setChecked, history, source, collect, openPlatform, copy, onTopicAdopt }: {
   results: VideoSearchResult[];
   keyword: string;
   platforms: VideoPlatformConfigView[];
@@ -16,16 +17,19 @@ export function CollectionResults({ results, keyword, platforms, busy, checked, 
   history: VideoCollectionItem[];
   source: (row: VideoCollectionAnchor) => void;
   collect: (ids: string[]) => void;
+  copy: (value: string) => void;
+  onTopicAdopt: (idea: string) => void;
   openPlatform: (id: string) => void;
 }) {
   const [metric, setMetric] = useState<VideoSearchMetric>('heat');
   const [minimum, setMinimum] = useState('');
   const [limit, setLimit] = useState('20');
-  const rows = results.flatMap(result => result.rows);
+  const rows = useMemo(() => results.flatMap(result => result.rows), [results]);
   const validLimit = Number.isInteger(Number(limit)) && Number(limit) >= 1 && Number(limit) <= 60;
   const validMinimum = Number.isSafeInteger(Number(minimum)) && Number(minimum) >= 0;
-  const visible = validLimit && validMinimum
-    ? filterVideoResults(rows, metric, minimum === '' ? null : Number(minimum), Number(limit)) : [];
+  const visible = useMemo(() => validLimit && validMinimum
+    ? filterVideoResults(rows, metric, minimum === '' ? null : Number(minimum), Number(limit)) : [],
+    [rows, metric, minimum, limit, validLimit, validMinimum]);
   const selected = visible.map(row => row.id).filter(id => checked.includes(id));
   const saved = new Set(history.filter(item => item.status === 'collected').map(item => item.id));
   const disabled = Boolean(busy);
@@ -67,6 +71,8 @@ export function CollectionResults({ results, keyword, platforms, busy, checked, 
         {platforms.find(item => item.id === result.platform)?.label} · {result.error || (result.rows.length ? `${result.rows.length} 条` : '未读到视频，查看网页')}
       </button>)}
     </div>}
+    {visible.length > 0 && <SearchTopics key={visible.map(row => row.id).join(',')} rows={visible} keyword={keyword}
+      disabled={disabled} source={source} copy={copy} onTopicAdopt={onTopicAdopt} />}
     {busy === 'search' ? <EmptyState compact icon="search" title={`正在各平台搜索“${keyword}”…`} />
       : !results.length ? <EmptyState compact icon="search" title="输入关键词，搜索所选平台" />
       : !rows.length ? <EmptyState compact icon="search" title="暂未读到可直接采集的视频">点击上方平台查看网页，也可以手动选片。</EmptyState>
