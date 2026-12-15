@@ -23,7 +23,7 @@ const modal = '[role="dialog"], [data-e2e="feed-active-video"]';
 
 const resultSelector = [
   '[data-e2e="search-card-item"]', '[data-e2e="search-result-video"]', '.bili-video-card', '.video-list-item',
-  'section.note-item', '[class*="video-item"]', '[class*="result-item"]', '[class*="feed-item"]',
+  '.note-item', '[class*="video-item"]', '[class*="result-item"]', '[class*="feed-item"]',
   '.video-card', 'ytd-video-renderer', 'ytd-rich-item-renderer'
 ].join(',');
 const cardSelector = `${resultSelector}, article`;
@@ -102,17 +102,18 @@ function findPicks(state: VideoPickerState, roots: ParentNode[]) {
     const cards = new Map<HTMLElement, Map<string, HTMLAnchorElement>>();
     for (const link of root.querySelectorAll<HTMLAnchorElement>(`${detailLink}, :is(${cardSelector}) a[href], a:is(${cardSelector})[href]`)) {
       if (!link.getAttribute('href') || link.getAttribute('href')?.startsWith('#') || link.closest(ignore) ||
-          !isPlatformUrl(state, link.href) || link.href.length > 4096 ||
-          /\/(?:user|profile|author|login|signup|space|topic)\//i.test(link.pathname)) continue;
+          !isPlatformUrl(state, link.href) || link.href.length > 4096) continue;
+      const xhs = state.platform === 'xiaohongshu';
+      if (!xhs && /\/(?:user|profile|author|login|signup|space|topic)\//i.test(link.pathname)) continue;
+      const key = workKey(state.platform, link.href, xhs);
+      if (!key) continue;
       const surface = link.closest<HTMLElement>(cardSelector) ?? link;
-      if (!inFrame(surface) || (!link.matches(detailLink) && surface.querySelector(detailLink))) continue;
+      if (!inFrame(surface) || (!xhs && !link.matches(detailLink) && surface.querySelector(detailLink))) continue;
       if (state.platform === 'douyin' && !/\/video\/[\w-]+|[?&]modal_id=[\w-]+/.test(link.href)) continue;
       if (state.platform === 'bilibili' && !/^\/video\/[\w-]+/.test(link.pathname)) continue;
-      if (state.platform === 'xiaohongshu' && (!/^\/(explore|search_result|discovery\/item)\/[\w-]+/.test(link.pathname) ||
-          !surface.querySelector('video, .play-icon, .video-icon, [class*="play-icon"], [class*="video-duration"], [aria-label*="视频"], use[*|href*="play"], use[*|href*="video"]'))) continue;
+      if (xhs && !surface.querySelector('video, [class*="play-icon" i], [class*="playIcon" i], [class*="video" i], [class*="duration" i], [aria-label*="视频"], [aria-label*="播放"], [data-testid*="video" i], use[*|href*="play" i], use[*|href*="video" i]')) continue;
       const links = cards.get(surface) ?? new Map<string, HTMLAnchorElement>();
-      const key = workKey(state.platform, link.href);
-      if (!links.has(key)) links.set(key, link);
+      if (!links.has(key) || (xhs && link.matches('a.cover') && link.search)) links.set(key, link);
       cards.set(surface, links);
     }
     for (const [card, links] of cards) {
@@ -122,10 +123,11 @@ function findPicks(state: VideoPickerState, roots: ParentNode[]) {
         const title = text(surface, 'h1, h2, h3, .title, [class*="card-title"], [data-e2e="video-desc"], #video-title', 160) ||
           link.title || link.getAttribute('aria-label') || link.innerText?.trim() || surface.querySelector('img')?.alt ||
           surface.innerText?.trim().split('\n')[0];
-        add({ surface, url: link.href, title: title || '' });
+        add({ surface, url: link.href, title: title || (state.platform === 'xiaohongshu' ? '小红书视频笔记' : '') });
       }
     }
-    if (!picks.size || /\/(?:video|explore|shorts|detail|feed|search_result|discovery\/item)\/[^/]+|[?&](modal_id|v)=/.test(location.href)) {
+    if (state.platform === 'xiaohongshu' ? workKey(state.platform, location.href, true) :
+        !picks.size || /\/(?:video|explore|shorts|detail|feed|search_result|discovery\/item)\/[^/]+|[?&](modal_id|v)=/.test(location.href)) {
       const main = Array.from(root.querySelectorAll('video')).filter(video =>
         inFrame(video) && !video.closest(`${ignore}, ${resultSelector}`) &&
         video.clientWidth >= 180 && video.clientHeight >= 120

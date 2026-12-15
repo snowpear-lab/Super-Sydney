@@ -28,14 +28,16 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
   };
   const barrier = check(roots, visible);
   if (barrier) return { barrier };
-  const excluded = 'aside, nav, [class*="recommend-card"], .bili-video-card, section.note-item, [data-e2e="search-card-item"], [class*="related-list"], [class*="comment-list"]';
+  const excluded = 'aside, nav, [class*="recommend-card"], .bili-video-card, .note-item, [data-e2e="search-card-item"], [class*="related-list"], [class*="comment-list"]';
   const all = <ElementType extends HTMLElement>(selector: string) => roots.flatMap(root =>
     Array.from(root.querySelectorAll<ElementType>(selector)).filter(element => visible(element) && !element.closest(excluded)));
   const inFrame = (element: Element) => {
     const rect = element.getBoundingClientRect();
     return rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth;
   };
-  const active = all('[data-e2e="feed-active-video"], [role="dialog"], .note-container').find(element =>
+  const active = all(platform === 'xiaohongshu'
+    ? '[data-e2e="feed-active-video"], [role="dialog"], .note-container, [class*="note-detail" i], [class*="note-view" i]'
+    : '[data-e2e="feed-active-video"], [role="dialog"], .note-container').find(element =>
     inFrame(element) && element.querySelector('video'));
   if (platform === 'douyin' && /^\/search(?:\/|$)/.test(location.pathname) && !active) return { media: [] };
   const videos = all<HTMLVideoElement>('video').filter(inFrame).filter(element => !active || active.contains(element))
@@ -60,6 +62,9 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
       }
       if (container === player && location.pathname.replace(/\/$/, '') === `/video/${id}`) confirmedPlayer = true;
     }
+  } else if (platform === 'xiaohongshu') {
+    if (!identify(platform, location.href, true)) return { media: [] };
+    confirmedPlayer = videos.length === 1;
   }
   const scope = active || video?.closest('article');
   const text = (selector: string) => {
@@ -116,20 +121,29 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
     }
   }
   let playerMedia: PlayerMedia | undefined;
-  const blobPlayer = confirmedPlayer && metadataAllowed && videos.length === 1 && !mediaError && sources.size === 1 &&
+  const dynamicPlayer = platform === 'douyin' || platform === 'xiaohongshu';
+  const blobPlayer = dynamicPlayer && confirmedPlayer && metadataAllowed && videos.length === 1 && !mediaError && sources.size === 1 &&
     video.currentSrc?.startsWith(`blob:${location.origin}/`);
   if (blobPlayer && video.readyState >= 2 &&
       Number.isFinite(video.duration) && video.duration > 0 && video.videoWidth && video.videoHeight) {
     const urls = new Set<string>();
     const entries = performance.getEntriesByType('resource') as (PerformanceResourceTiming & { contentType?: string })[];
     for (const resource of entries) {
-      if (!['fetch', 'xmlhttprequest'].includes(resource.initiatorType) || ![200, 206].includes(resource.responseStatus) ||
-          !/^(video|audio)\/mp4$/i.test(resource.contentType || '')) continue;
+      const xhs = platform === 'xiaohongshu';
+      if (!['fetch', 'xmlhttprequest'].includes(resource.initiatorType) && !(xhs && resource.initiatorType === 'video')) continue;
+      if (![200, 206].includes(resource.responseStatus) && !(xhs && resource.responseStatus === 0)) continue;
       const url = absolute(resource.name);
-      if (url.startsWith('https:') && new URL(url).hostname.endsWith('.douyinvod.com')) urls.add(url);
+      if (!url.startsWith('https:')) continue;
+      const hostname = new URL(url).hostname;
+      const type = resource.contentType?.split(';')[0].trim() || '';
+      if (xhs) {
+        if (!hostname.endsWith('.xhscdn.com') || !/video/i.test(hostname) || /\.(?:avif|gif|jpe?g|png|webp)(?:[?#]|$)/i.test(url)) continue;
+      } else if (!hostname.endsWith('.douyinvod.com')) continue;
+      if (!/^(video|audio)\/mp4$/i.test(type) && !(xhs && (!type || type === 'application/octet-stream'))) continue;
+      urls.add(url);
       if (urls.size > 2) break;
     }
-    if (urls.size && urls.size <= 2) {
+    if (urls.size === 2 || (platform === 'xiaohongshu' && urls.size === 1)) {
       playerMedia = { urls: [...urls], seconds: video.duration, width: video.videoWidth, height: video.videoHeight };
     }
   }
@@ -145,7 +159,7 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
     metrics: text('.like-wrapper, [class*="stat"], [class*="play-count"], [data-e2e="video-like-count"], [class*="like-count"]').slice(0, 120),
     mediaError,
     playerMedia,
-    playerPending: platform === 'douyin' && (!video || (video.readyState === 0 && video.preload !== 'none') ||
+    playerPending: dynamicPlayer && (!video || (video.readyState === 0 && video.preload !== 'none') ||
       (blobPlayer && !playerMedia)),
     media: [...sources]
   };
@@ -157,7 +171,7 @@ export function videoDetailScripts(platform: string) {
     const data = ${script};
     if (data.barrier || data.mediaError) return true;
     if (data.playerPending || !data.media.length) return false;
-    if (data.playerMedia) return data.playerMedia.urls.length === 2;
+    if (data.playerMedia) return true;
     return performance.now() > 4000 || Boolean(data.copyText && data.media.some(url => url.startsWith('https:')));
   })()`;
   return { script, ready };

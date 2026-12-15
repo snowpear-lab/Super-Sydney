@@ -226,6 +226,49 @@ test('仅在确认作品的独立动态播放器中匹配 MP4，去重范围请�
   assert.match(vm.runInNewContext(script, page).mediaError, /限制/);
 });
 
+test('小红书详情页识别同页动态视频 CDN 资源并保留音画下载来源', () => {
+  const location = new URL('https://www.xiaohongshu.com/explore/6b197bf00000000009018412');
+  const container = {
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 900, bottom: 700, width: 900, height: 700 }),
+    closest: () => null,
+    contains: (element: unknown) => element === player,
+    querySelector: () => player
+  };
+  const player = {
+    currentSrc: 'blob:https://www.xiaohongshu.com/player', readyState: 4, duration: 18.2, videoWidth: 720, videoHeight: 960,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 720, bottom: 960, width: 720, height: 960 }),
+    closest: (selector: string) => selector.includes('note-container') ? container : null,
+    getAttribute: () => null, matches: () => false, querySelectorAll: () => []
+  };
+  const source = 'https://sns-video-qc.xhscdn.com/stream/video/clip';
+  const page = {
+    URL, location, performance: { now: () => 5000, getEntriesByType: () => [{
+      name: source, initiatorType: 'video', responseStatus: 0, contentType: ''
+    }] },
+    innerHeight: 1000, innerWidth: 1200, getComputedStyle: () => ({}),
+    document: {
+      baseURI: location.href, head: { querySelector: () => null }, body: { innerText: '' },
+      querySelectorAll: (selector: string) => {
+        if (selector === 'video') return [player];
+        if (selector.includes('.note-container')) return [container];
+        return [];
+      }
+    }
+  };
+  const { script, ready } = videoDetailScripts('xiaohongshu');
+  for (const prefix of ['explore', 'search_result', 'user/profile/owner', 'discovery/item']) {
+    location.pathname = `/${prefix}/6b197bf00000000009018412`;
+    assert.equal(vm.runInNewContext(ready, page), true);
+    const data = vm.runInNewContext(script, page);
+    assert.deepEqual({ ...data.playerMedia, urls: [...data.playerMedia.urls] }, { urls: [source], seconds: 18.2, width: 720, height: 960 });
+    assert.deepEqual([...data.media], [player.currentSrc]);
+  }
+  location.pathname = '/search_result';
+  assert.equal(vm.runInNewContext(ready, page), false);
+  location.pathname = '/404';
+  assert.match(vm.runInNewContext(script, page).barrier, /无法访问/);
+});
+
 test('抖音详情没有独立描述时保留完整标题，保存 TXT 并标注来源', async context => {
   const location = new URL('https://www.douyin.com/video/43');
   const title = '一段没有独立描述节点的抖音作品文案'.repeat(12) + ' #AIGC';
@@ -311,6 +354,41 @@ test('站内搜索只向搜索框输入原文，触发平台控件，不构造�
   page.location = new URL('https://other.example.org/');
   assert.match((await vm.runInNewContext(script, page)).error, /离开/);
   assert.equal(events.length, 3);
+});
+
+test('小红书搜索兼容 Shadow DOM 和 textarea 搜索框，并识别安全限制', async () => {
+  const keyword = '护膝';
+  const events: string[] = [];
+  class Textarea {
+    private storedValue = '';
+    get value() { return this.storedValue; }
+    set value(next: string) { this.storedValue = next; }
+    isConnected = true;
+    getBoundingClientRect() { return { width: 260, height: 36, top: 80 }; }
+    matches(selector: string) { return selector.includes('textarea'); }
+    closest(selector: string) { return selector.includes('form') ? { querySelector: () => null, querySelectorAll: () => [button], matches: () => false, method: 'post', requestSubmit: () => events.push('submit') } : null; }
+    focus() {}
+    dispatchEvent(event: Event) { events.push(event.type); }
+    getAttribute(name: string) { return name === 'placeholder' ? '搜索笔记' : null; }
+  }
+  const field = new Textarea();
+  const button = { getBoundingClientRect: () => ({ width: 40, height: 30, top: 80 }),
+    matches: (selector: string) => !selector.includes(':disabled') && !selector.includes('aria-disabled'),
+    closest: () => null,
+    getAttribute: () => null, innerText: '搜索', title: '', click: () => events.push('click') };
+  const root = { querySelectorAll: (selector: string) => selector.startsWith('input, textarea') ? [field] :
+    /button|role="button"|search/i.test(selector) ? [button] : [] };
+  const page = {
+    location: new URL('https://www.xiaohongshu.com/explore'), document: {
+      body: { innerText: '' }, querySelectorAll: (selector: string) => selector === '*' ? [{ shadowRoot: root }] : []
+    }, getComputedStyle: () => ({}), HTMLInputElement: class {}, HTMLTextAreaElement: Textarea,
+    InputEvent: Event, KeyboardEvent: Event, Event, setTimeout
+  };
+  assert.equal((await vm.runInNewContext(videoSearchScript(keyword, ['xiaohongshu.com']), page)).submitted, true);
+  assert.equal(field.value, keyword);
+  assert.deepEqual(events, ['input', 'change', 'click']);
+  page.document.body.innerText = '安全限制 当前网络存在风险';
+  assert.match((await vm.runInNewContext(videoSearchScript(keyword, ['xiaohongshu.com']), page)).error, /验证/);
 });
 
 test('作品详情只接受同一作品，拒绝重定向的推荐视频和不同分集', context => {
@@ -637,6 +715,45 @@ test('普通 Blob 可直接读取时只保存原视频，不请求播放器的�
     return new Response(mediaFile());
   }, { hosts: ['douyinvod.com'], playerMedia });
   assert.deepEqual(fs.readFileSync(result), mediaFile());
+});
+
+test('小红书锚定后将动态视频或音画分轨交给合并器，保留播放器校验信息，拒绝跨平台资源', async context => {
+  const { directory, registry } = environment(context);
+  const origin = 'https://www.xiaohongshu.com';
+  const video = 'https://sns-video-qc.xhscdn.com/stream/video/clip';
+  const audio = 'https://sns-video-qc.xhscdn.com/stream/audio/clip';
+  const blob = `blob:${origin}/player`;
+  const expected = { seconds: 18.2, width: 720, height: 960 };
+  for (const urls of [[video], [video, audio], [video, 'https://other.douyinvod.com/clip']]) {
+    const denied = urls.length === 2 && urls[1] !== audio;
+    const requests: string[] = [];
+    const collector = new VideoCollector(directory, registry, {
+      async search() {},
+      async inspectCollection(_platform, url, _ready, _script, _timeout, consume) {
+        await consume(url.replace('user/profile/owner', 'explore'), {
+          media: [blob], copyText: '笔记正文', playerMedia: { ...expected, urls }
+        }, async source => {
+          requests.push(source);
+          if (source === blob) throw new UnreadableBlob();
+          return new Response(mediaFile(source === audio ? 'soun' : 'vide'));
+        });
+      }
+    }, directory, async (source, format, target, player) => {
+      assert.equal(format, 'mov');
+      assert.deepEqual(fs.readFileSync(source), mediaFile());
+      assert.deepEqual(player, { ...expected, second: urls.length === 2 ? `${target}.track1` : undefined });
+      if (player?.second) assert.deepEqual(fs.readFileSync(player.second), mediaFile('soun'));
+      fs.writeFileSync(target, mediaFile());
+    });
+    collector.setPicker(true);
+    collector.toggle('xiaohongshu', { title: '笔记', url: `${origin}/user/profile/owner/${denied ? 'blocked' : urls.length}` });
+    const [item] = await collector.collect([collector.selection()[0].id], () => {});
+    assert.deepEqual(requests, denied ? [blob] : [blob, ...urls]);
+    assert.equal(item.status, denied ? 'video-unavailable' : 'collected', item.error);
+    if (denied) assert.match(item.error, /来源/);
+    else assert.deepEqual(fs.readFileSync(item.videoPath), mediaFile());
+    assert.equal(fs.readFileSync(collector.copyPath(item.id), 'utf8'), '笔记正文\n');
+  }
 });
 
 test('分轨下载前检查所有域名，未授权、不完整或合并失败时不留下无声成片和临时文件', async context => {

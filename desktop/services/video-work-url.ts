@@ -21,13 +21,14 @@ export function douyinVideoId(value: string, base?: string): string {
   }
 }
 
-export function workKey(platform: string, value: string): string {
+export function workKey(platform: string, value: string, requireId = false): string {
   const url = new URL(value);
   let id = '';
   if (platform === 'douyin') id = url.searchParams.get('modal_id') || url.pathname.match(/^\/video\/([\w-]+)/)?.[1] || '';
-  if (platform === 'xiaohongshu') id = url.pathname.match(/^\/(?:explore|search_result|discovery\/item)\/([\w-]+)/)?.[1] || '';
+  if (platform === 'xiaohongshu') id = url.pathname.match(/^\/(?:explore|search_result|discovery\/item|user\/profile\/[\w-]+)\/([\w-]+)\/?$/)?.[1] || '';
   if (platform === 'bilibili') id = url.pathname.match(/^\/video\/([\w-]+)/)?.[1] || '';
   if (id) return JSON.stringify([id, url.searchParams.get('p')]);
+  if (requireId) return '';
   for (const key of ['utm_source', 'utm_medium', 'spm_id_from', 'vd_source', 'xsec_source', 'xsec_token']) {
     url.searchParams.delete(key);
   }

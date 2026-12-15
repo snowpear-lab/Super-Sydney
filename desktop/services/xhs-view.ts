@@ -16,6 +16,10 @@ const XHS_LOGIN_HOSTS = ['xiaohongshu.com'] as const;
 /** 早期版本所有账号共用的会话分区；启动时迁给第一个账号（见 migrateLegacyPartition）。 */
 const LEGACY_PARTITION = 'sydney-xhs';
 const XHS_HOME = 'https://www.xiaohongshu.com/explore';
+export function xhsSearchUrl(keyword: string): string {
+  return `https://www.xiaohongshu.com/search_result?keyword=${encodeURIComponent(keyword)}&source=web_search_result_notes`;
+}
+
 /** 两次读取之间至少隔这么久：读取是用户点出来的，但连点也不该连续请求页面。 */
 const READ_INTERVAL_MS = 3000;
 const DRAFT_PAGE_TIMEOUT_MS = 20_000;
@@ -174,7 +178,7 @@ export class XhsView {
     if (target.kind === 'search') {
       const keyword = String(target.value ?? '').trim();
       if (!keyword) throw new Error('请输入要搜索的关键词');
-      url = `https://www.xiaohongshu.com/search_result?keyword=${encodeURIComponent(keyword)}&source=web_search_result_notes`;
+      url = xhsSearchUrl(keyword);
     } else if (target.kind === 'publish') {
       url = XHS_PUBLISH_URL;
     } else if (target.kind === 'url') {

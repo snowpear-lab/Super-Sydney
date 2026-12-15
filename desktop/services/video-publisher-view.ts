@@ -16,9 +16,9 @@ import { keepLoginAcrossRestarts } from './session-cookies';
 import { clampSiteBounds } from './site-config';
 import { checkDraftIdentity, draftBodyHash, draftEditorUrl, isDraftEditor, matchesDraft, type DraftFields } from './video-draft';
 import { listXhsAccounts } from './xhs-store';
-import { xhsPartitionName } from './xhs-view';
+import { xhsPartitionName, xhsSearchUrl } from './xhs-view';
 import { isPlatformUrl, type VideoPublisherConfig, VideoPlatformRegistry } from './video-platforms';
-import { videoSearchScript, type SearchAttempt } from './video-search';
+import { pageBarrier, videoSearchScript, type SearchAttempt } from './video-search';
 import { matchesSelectedWork, type CollectionPage } from './video-collection-dom';
 import type { MediaFetch } from './video-collection-hls';
 import { pageMediaFetch } from './video-collection-page';
@@ -26,6 +26,15 @@ import { bindDouyinPickerNavigation } from './video-picker-navigation';
 
 const PAGE_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 240_000;
+
+function unusableXhsUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return /^\/(?:404|website-login\/error)(?:\/|$)/.test(parsed.pathname) || parsed.searchParams.has('error_code');
+  } catch {
+    return true;
+  }
+}
 
 type PlatformView = {
   view: WebContentsView;
@@ -101,7 +110,8 @@ export class VideoPublisherView {
     const script = videoSearchScript(query, config.hosts);
     let missingSince = 0;
     let triedHome = false;
-    if (!current.started || current.error || (!current.loading && !isPlatformUrl(config, contents.getURL()))) {
+    const currentUrl = contents.getURL();
+    if (!current.started || current.error || (!current.loading && !isPlatformUrl(config, currentUrl))) {
       triedHome = true;
       void this.load(current, config.home);
     }
@@ -115,6 +125,22 @@ export class VideoPublisherView {
             throw error;
           });
         if (result.error) throw new Error(result.error);
+        if (config.id === 'xiaohongshu') {
+          if (result.submitted) {
+            await wait(700);
+            if (contents.isDestroyed() || contents.isLoadingMainFrame() || contents.getURL() !== before) return;
+          } else {
+            missingSince ||= Date.now();
+            if (Date.now() - missingSince < 1500) { await wait(300); continue; }
+          }
+          const barrier = await contents.executeJavaScriptInIsolatedWorld(1024, [{
+            code: `(${pageBarrier.toString()})([document], element => element.checkVisibility())`
+          }]);
+          if (barrier) throw new Error(barrier);
+          if (contents.getURL() !== before) return;
+          await this.load(current, xhsSearchUrl(query), true);
+          return;
+        }
         if (result.submitted) return;
         if (!triedHome && before !== config.home && contents.getURL() === before) {
           missingSince ||= Date.now();
@@ -357,7 +383,9 @@ export class VideoPublisherView {
       if (!current.started) {
         const saved = this.ctx.lastPages.get(`${this.scope}:${this.currentPlatform}`);
         const config = this.config(this.currentPlatform);
-        void this.load(current, saved && isPlatformUrl(config, saved) ? saved : config.home);
+        const usableSaved = saved && isPlatformUrl(config, saved) &&
+          (config.id !== 'xiaohongshu' || !unusableXhsUrl(saved)) ? saved : config.home;
+        void this.load(current, usableSaved);
       }
     }
     if (before !== this.attachedPlatform) {
@@ -424,7 +452,12 @@ export class VideoPublisherView {
   }
 
   private remember(platform: VideoPlatformId, config: VideoPublisherConfig, url: string): void {
-    if (isPlatformUrl(config, url)) this.ctx.lastPages.set(`${this.scope}:${platform}`, url);
+    if (!isPlatformUrl(config, url)) return;
+    if (platform === 'xiaohongshu' && unusableXhsUrl(url)) {
+      this.ctx.lastPages.forget(`${this.scope}:${platform}`);
+      return;
+    }
+    this.ctx.lastPages.set(`${this.scope}:${platform}`, url);
   }
 
   private async load(current: PlatformView, url: string, required = false): Promise<void> {
@@ -575,10 +608,10 @@ export class VideoPublisherView {
     consume: (finalUrl: string, data: CollectionPage, fetchMedia: MediaFetch) => Promise<void>, fresh = false): Promise<void> {
     const read = (finalUrl: string, data: CollectionPage, contents: WebContents) => {
       const fetchFromPage = pageMediaFetch(contents, finalUrl);
-      return consume(finalUrl, data, (media, options) => platform === 'douyin' || media.startsWith('blob:')
+      return consume(finalUrl, data, (media, options) => platform === 'douyin' || platform === 'xiaohongshu' || media.startsWith('blob:')
         ? fetchFromPage(media, options) : net.fetch(media, options));
     };
-    const live = platform === 'douyin' ? this.liveContents(platform) : null;
+    const live = platform === 'douyin' || platform === 'xiaohongshu' ? this.liveContents(platform) : null;
     const page = live?.getURL();
     if (live && page && matchesSelectedWork(this.config(platform), url, page)) {
       const data: CollectionPage | null = await live.executeJavaScriptInIsolatedWorld(1025, [{ code: script }]).catch(() => null);

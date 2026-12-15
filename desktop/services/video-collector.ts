@@ -107,9 +107,11 @@ type PlaybackOptions = {
 };
 
 async function savePlayerMedia(player: PlayerMedia, temporary: string, fetchMedia: MediaFetch, signal: AbortSignal,
-  { remux, progress }: PlaybackOptions) {
+  { hosts, remux, progress }: PlaybackOptions) {
   const { urls, seconds, width, height } = player;
-  if (!remux || !urls.length || urls.length > 2 || urls.some(url => !isPlaybackUrl(['douyinvod.com'], url)) ||
+  const cdn = hosts.includes('xhscdn.com') ? 'xhscdn.com' : 'douyinvod.com';
+  if (!remux || !hosts.includes(cdn) || !urls.length || urls.length > 2 || (cdn === 'douyinvod.com' && urls.length !== 2) ||
+      urls.some(url => !isPlaybackUrl([cdn], url)) ||
       !Number.isFinite(seconds) || seconds <= 0 || !Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
     throw new Error('未能确认当前作品的音视频来源');
   }
@@ -406,7 +408,7 @@ export class VideoCollector {
             const hosts = [...config.hosts, ...(MEDIA_HOSTS.get(config.id) ?? [])];
             for (const url of data.mediaError ? [] : mediaUrls(hosts, data.media, finalUrl)) {
               try {
-                const playerMedia = config.id === 'douyin' ? data.playerMedia : undefined;
+                const playerMedia = config.id === 'douyin' || config.id === 'xiaohongshu' ? data.playerMedia : undefined;
                 item.videoPath = await saveCollectionVideo(url, base, fetchMedia, { hosts, remux: this.remux, progress, playerMedia });
                 break;
               } catch (error) {

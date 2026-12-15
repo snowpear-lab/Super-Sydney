@@ -204,7 +204,7 @@ async function verifyDownload(directory) {
   const timeout = setTimeout(() => {
     console.error('采集窗口测试超时', inspected, requested, view.state());
     app.exit(1);
-  }, 21000);
+  }, 28000);
   const { VideoPlatformRegistry } = require(path.join(directory, 'main/video-platforms.cjs'));
   const { VideoPublisherView } = require(path.join(directory, 'main/video-publisher-view.cjs'));
   const { registerVideoCollectorIpc } = require(path.join(directory, 'main/video-collector.cjs'));
@@ -404,6 +404,10 @@ async function verifyDownload(directory) {
       await assert.rejects(remuxCollectedVideo(input, 'mov', rejected, { ...expected, second: input }), /同一作品/);
       await assert.rejects(remuxCollectedVideo(input, 'mov', rejected, { ...expected, seconds: 30 }), /时长或分辨率/);
       assert.equal(fs.existsSync(rejected), false);
+      await activate('平台网页');
+      await until(() => view.state().visible, '返回采集网页');
+      await verifyXhs(registry, view, window, evaluate, sample);
+      assert.deepEqual(detached, []);
     }
   } catch (error) {
     console.error(view.state(), inspected, await evaluate('document.title + document.body.innerText'));
@@ -419,6 +423,67 @@ async function verifyDownload(directory) {
     window.destroy();
     platform.protocol.unhandle('https');
     session.defaultSession.protocol.unhandle('https');
+  }
+}
+
+async function verifyXhs(registry, view, window, evaluate, sample) {
+  const config = registry.get('xiaohongshu');
+  const platform = session.fromPartition(config.partition);
+  const origin = 'https://www.xiaohongshu.com';
+  const detail = `${origin}/search_result/abcd?source=card`;
+  const media = 'https://sns-video-qc.xhscdn.com/stream/video/clip';
+  const requests = [];
+  platform.protocol.handle('https', request => {
+    requests.push(request.url);
+    const url = new URL(request.url);
+    if (request.url === media) {
+      const headers = { 'content-type': 'video/mp4', 'access-control-allow-origin': origin };
+      if (request.referrer !== `${origin}/`) return new Response(null, { status: 403, headers });
+      return new Response(fs.readFileSync(sample), { headers });
+    }
+    const html = request.url === config.home ? '<textarea placeholder="写评论"></textarea>' :
+      request.url === detail ? `<main class="note-container"><video width="400" height="300" preload="none" src="${media}"></video><p id="detail-desc">笔记正文</p></main>` :
+      url.pathname === '/search_result' ? `
+        <section class="note-item" style="width:230px;height:280px">
+          <a href="/explore/abcd"></a><a class="cover" href="${detail}"><span class="playIcon"></span></a>
+          <div class="title">视频笔记</div><a href="/user/profile/owner">作者主页</a>
+        </section>
+        <header></header><script>
+          const root = document.querySelector('header').attachShadow({mode:'open'});
+          root.innerHTML = '<div class="input-box"><div role="searchbox"><input id="search-input" aria-label="搜索"></div><button class="search-icon" style="width:30px;height:30px"></button></div>';
+          root.querySelector('button').onclick = () => history.pushState(null, '', '?keyword=' + encodeURIComponent(root.querySelector('input').value));
+        </script>` : '';
+    return new Response(`<!doctype html><meta charset="utf-8">${html}`, { headers: { 'content-type': 'text/html' } });
+  });
+  try {
+    view.show(config.id);
+    await until(() => !view.state().loading && view.state().url === config.home, '小红书首页');
+    const search = keyword => evaluate(`window.sydney.searchVideoPlatforms(['xiaohongshu'], ${JSON.stringify(keyword)})`);
+    const [fallback] = await search('夏天 & 海边');
+    assert.equal(fallback.error, '');
+    assert.equal(new URL(view.state().url).searchParams.get('keyword'), '夏天 & 海边');
+    const [submitted] = await search('视频');
+    assert.equal(submitted.error, '');
+    assert.equal(new URL(view.state().url).searchParams.get('keyword'), '视频');
+    assert.equal(requests.length, 2);
+    await evaluate('window.sydney.setVideoPicker(true)');
+    const contents = window.contentView.children[0].webContents;
+    await until(() => contents.executeJavaScript('document.elementFromPoint(32,28)?.parentElement === document.documentElement'), '小红书锚定按钮');
+    contents.debugger.attach();
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await contents.debugger.sendCommand('Input.dispatchMouseEvent', { type, x: 32, y: 28, button: 'left', clickCount: 1 });
+    }
+    const anchors = () => evaluate('window.sydney.setVideoPicker(true)');
+    await until(async () => (await anchors()).length === 1, '锚定小红书视频笔记');
+    const [anchor] = await anchors();
+    assert.equal(anchor.url, detail);
+    const [result] = await evaluate(`window.sydney.collectVideoSelection(['${anchor.id}'])`);
+    assert.equal(result.status, 'collected', result.error);
+    assert.deepEqual(fs.readFileSync(result.videoPath), fs.readFileSync(sample));
+    assert.equal(fs.readFileSync(result.copyPath, 'utf8'), '笔记正文\n');
+    assert.deepEqual(requests.slice(2), [detail, media]);
+  } finally {
+    platform.protocol.unhandle('https');
   }
 }
 
