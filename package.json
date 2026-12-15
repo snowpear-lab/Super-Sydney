@@ -1,6 +1,6 @@
 {
   "name": "sydney-work-os",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "description": "Sydney personal AI work OS desktop client",
   "author": "Sydney",
   "main": "out/main/main.js",
@@ -13,7 +13,8 @@
     "dist": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-installer.ps1",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test desktop/test/*.test.*",
-    "cloud": "python cloud_api/main.py"
+    "cloud": "python cloud_api/main.py",
+    "cloud:test": "python -m unittest discover -s cloud_api -p test_*.py"
   },
   "dependencies": {
     "active-win": "^8.2.1",
