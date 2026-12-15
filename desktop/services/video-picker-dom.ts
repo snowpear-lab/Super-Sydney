@@ -1,9 +1,10 @@
 import type { VideoCollectionAnchor, VideoPickerState } from '../shared.ts';
 import { douyinCardAttributes, douyinCardId, douyinSearchCards } from './douyin-video-cards.ts';
+import type { CollectionPage } from './video-collection-dom.ts';
 import { pageBarrier } from './video-search.ts';
 import { douyinVideoId, isPlatformUrl, workKey } from './video-work-url.ts';
 
-type VideoPick = PickCard & { surface: HTMLElement };
+type VideoPick = PickCard & { surface: HTMLElement; checkNote?: boolean };
 type PickCard = Partial<VideoCollectionAnchor> & { url: string; title: string };
 type PendingPick = {
   request: string;
@@ -32,6 +33,9 @@ const detailLink = [
   '/feed/', '/detail/', 'modal_id=', 'objectId=', '/videos/', '/photo/'
 ].map(part => `a[href*="${part}"]`).join(',');
 const ignore = 'aside, nav, [class*="recommend-card"], [class*="related-list"], [aria-hidden="true"], [hidden], [inert]';
+const xhsCard = '.note-item, .note-card, [data-note-id], [data-testid="note-card"], article, [role="listitem"]';
+const xhsCover = 'img, picture, .cover, video, [style*="background-image"]';
+const xhsVideo = 'video, [data-note-type="video"], [data-type="video"], [class*="play-icon" i], [class*="playIcon" i], [class*="video-icon" i], [class*="video-duration" i], [aria-label*="视频"], [aria-label*="播放"], [data-testid*="video" i], use[*|href*="play" i], use[*|href*="video" i]';
 
 function visible(element: Element): boolean {
   const bounds = element.getBoundingClientRect();
@@ -99,21 +103,29 @@ function findPicks(state: VideoPickerState, roots: ParentNode[]) {
       }
       continue;
     }
+    const xhs = state.platform === 'xiaohongshu';
+    if (xhs && workKey(state.platform, location.href, true)) {
+      const player = Array.from(root.querySelectorAll('video')).filter(video =>
+        inFrame(video) && !video.closest(`${ignore}, header, .note-item, .note-card`) && video.clientWidth >= 128 && video.clientHeight >= 96
+      ).sort((left, right) => right.clientWidth * right.clientHeight - left.clientWidth * left.clientHeight)[0];
+      if (player) add({ surface: player, url: location.href, title: text(root, '#detail-title, h1, #detail-desc', 160) || document.title || '小红书视频笔记' });
+      continue;
+    }
     const cards = new Map<HTMLElement, Map<string, HTMLAnchorElement>>();
-    for (const link of root.querySelectorAll<HTMLAnchorElement>(`${detailLink}, :is(${cardSelector}) a[href], a:is(${cardSelector})[href]`)) {
+    const candidates = xhs ? 'a[href]' : `${detailLink}, :is(${cardSelector}) a[href], a:is(${cardSelector})[href]`;
+    for (const link of root.querySelectorAll<HTMLAnchorElement>(candidates)) {
       if (!link.getAttribute('href') || link.getAttribute('href')?.startsWith('#') || link.closest(ignore) ||
           !isPlatformUrl(state, link.href) || link.href.length > 4096) continue;
-      const xhs = state.platform === 'xiaohongshu';
       if (!xhs && /\/(?:user|profile|author|login|signup|space|topic)\//i.test(link.pathname)) continue;
       const key = workKey(state.platform, link.href, xhs);
       if (!key) continue;
-      const surface = link.closest<HTMLElement>(cardSelector) ?? link;
+      const surface = link.closest<HTMLElement>(xhs ? xhsCard : cardSelector) ?? link;
       if (!inFrame(surface) || (!xhs && !link.matches(detailLink) && surface.querySelector(detailLink))) continue;
       if (state.platform === 'douyin' && !/\/video\/[\w-]+|[?&]modal_id=[\w-]+/.test(link.href)) continue;
       if (state.platform === 'bilibili' && !/^\/video\/[\w-]+/.test(link.pathname)) continue;
-      if (xhs && !surface.querySelector('video, [class*="play-icon" i], [class*="playIcon" i], [class*="video" i], [class*="duration" i], [aria-label*="视频"], [aria-label*="播放"], [data-testid*="video" i], use[*|href*="play" i], use[*|href*="video" i]')) continue;
       const links = cards.get(surface) ?? new Map<string, HTMLAnchorElement>();
-      if (!links.has(key) || (xhs && link.matches('a.cover') && link.search)) links.set(key, link);
+      const previous = links.get(key);
+      if (!previous || (xhs && link.search && (!previous.search || link.matches('a.cover')))) links.set(key, link);
       cards.set(surface, links);
     }
     for (const [card, links] of cards) {
@@ -123,11 +135,26 @@ function findPicks(state: VideoPickerState, roots: ParentNode[]) {
         const title = text(surface, 'h1, h2, h3, .title, [class*="card-title"], [data-e2e="video-desc"], #video-title', 160) ||
           link.title || link.getAttribute('aria-label') || link.innerText?.trim() || surface.querySelector('img')?.alt ||
           surface.innerText?.trim().split('\n')[0];
-        add({ surface, url: link.href, title: title || (state.platform === 'xiaohongshu' ? '小红书视频笔记' : '') });
+        const checkNote = xhs && !surface.matches(xhsVideo) && !surface.querySelector(xhsVideo);
+        if (checkNote && !surface.querySelector(xhsCover) && !surface.matches('.cover')) continue;
+        add({ surface, url: link.href, title: title || (xhs ? '小红书视频笔记' : ''), checkNote });
       }
     }
-    if (state.platform === 'xiaohongshu' ? workKey(state.platform, location.href, true) :
-        !picks.size || /\/(?:video|explore|shorts|detail|feed|search_result|discovery\/item)\/[^/]+|[?&](modal_id|v)=/.test(location.href)) {
+    if (xhs) {
+      for (const surface of root.querySelectorAll<HTMLElement>(xhsCard)) {
+        if (cards.has(surface) || surface.closest(ignore) || surface.querySelector(xhsCard) || !inFrame(surface)) continue;
+        const cover = surface.querySelector<HTMLElement>(xhsCover);
+        if (!cover || !inFrame(cover) || cover.closest('a[href], button, [role="button"]')) continue;
+        const title = text(surface, '.title, [class*="card-title"], h2, h3', 160) || surface.querySelector('img')?.alt;
+        if (!title || /大家都在搜|相关搜索/.test(title)) continue;
+        const pick = { surface, title, url: '', checkNote: true };
+        const cached = resolved.get(surface);
+        if (cached?.signature === signature(pick)) add({ ...pick, url: cached.url });
+        else picks.set(surface, pick);
+      }
+      continue;
+    }
+    if (!picks.size || /\/(?:video|explore|shorts|detail|feed|search_result|discovery\/item)\/[^/]+|[?&](modal_id|v)=/.test(location.href)) {
       const main = Array.from(root.querySelectorAll('video')).filter(video =>
         inFrame(video) && !video.closest(`${ignore}, ${resultSelector}`) &&
         video.clientWidth >= 180 && video.clientHeight >= 120
@@ -149,7 +176,7 @@ function position(label: HTMLElement, surface: HTMLElement, host: HTMLElement) {
   const rect = surface.getBoundingClientRect();
   const left = Math.min(innerWidth - 84, rect.right - 84, Math.max(0, rect.left + 6));
   const bottom = Math.min(innerHeight, rect.bottom) - 32;
-  const scope = surface instanceof HTMLVideoElement ? surface.closest(`${modal}, .xgplayer`) || surface : surface;
+  const scope = surface instanceof HTMLVideoElement ? surface.closest(`${modal}, .xgplayer, .note-container, .video-player`) || surface : surface;
   let top = Math.min(bottom, Math.max(2, rect.top + 6));
   while (top <= bottom) {
     const covered = [[2, 2], [82, 2], [42, 16], [2, 30], [82, 30]].some(([offsetX, offsetY]) => {
@@ -191,7 +218,8 @@ function cardData(pick: VideoPick): PickCard {
   };
 }
 
-export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (request: string) => Promise<boolean>) {
+export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (request: string) => Promise<boolean>,
+  checkNote: (url: string) => Promise<Pick<CollectionPage, 'noteType' | 'barrier'>>) {
   const host = document.createElement('div');
   host.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;pointer-events:none!important;z-index:2147483646!important;';
   const shadow = host.attachShadow({ mode: 'closed' });
@@ -204,7 +232,7 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
     button[aria-pressed="true"]{background:#096046}
     button:focus-visible{outline:3px solid #ffce52;outline-offset:2px}
     button:disabled{background:#454d59;cursor:default}
-    output{inset: auto 10px 10px auto;max-width:calc(100% - 44px);white-space:normal;font-weight:500}
+    output{inset:auto 50% 10px auto;transform:translateX(50%);width:max-content;max-width:calc(100% - 44px);white-space:normal;font-weight:500}
   `;
   const hint = document.createElement('output');
   shadow.append(style, hint);
@@ -213,6 +241,8 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
   let frame = 0;
   const buttons = new Map<string | HTMLElement, HTMLButtonElement>();
   let pending: PendingPick | undefined;
+  let checking: VideoPick | undefined;
+  const noteTypes = new Map<string, 'video' | 'image'>();
   let poll = 0;
   let notice = '';
   let noticeTimer = 0;
@@ -231,6 +261,24 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
   };
   const interrupt = (event: Event) => {
     if (pending && event.isTrusted) finish();
+  };
+  const verifyNote = async (pick: VideoPick) => {
+    const page = location.href;
+    const key = workKey(state.platform, pick.url);
+    checking = pick;
+    schedule();
+    const result = await checkNote(pick.url).catch(() => null);
+    if (checking !== pick) return;
+    checking = undefined;
+    if (location.href !== page || pageBarrier(roots, visible)) return finish();
+    const current = findPicks(state, roots).get(key);
+    if (current?.surface !== pick.surface || current.url !== pick.url) return finish('卡片已变化，请重新锚定');
+    if (result?.barrier) return finish(result.barrier);
+    if (!result?.noteType) return finish('暂时无法确认视频，请打开笔记后在播放器上锚定');
+    noteTypes.set(key, result.noteType);
+    if (result.noteType === 'image') return finish('这条是图文笔记，请在「筛选」中选择「视频」');
+    if (state.remaining && !state.selected.includes(key)) toggle(cardData(current));
+    finish();
   };
   const start = async (pick: VideoPick) => {
     const { surface } = pick;
@@ -257,9 +305,32 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
   const resolvePending = (picks: Map<string | HTMLElement, VideoPick>, blocked: string) => {
     if (!pending) return;
     const { page, surface, card, detailUrl, deadline } = pending;
-    if (blocked || state.platform !== 'douyin') return finish();
+    if (blocked) return finish();
     if (Date.now() >= deadline) return finish('未读到这条视频的作品链接，请检查视频是否能打开后重试');
     if (!pending.opened) return;
+    if (state.platform === 'xiaohongshu') {
+      if (location.href !== page) {
+        const key = isPlatformUrl(state, location.href) && workKey(state.platform, location.href, true);
+        if (!key || (detailUrl && workKey(state.platform, detailUrl) !== key)) return finish('页面已切换，已取消锚定');
+        const player = picks.get(key);
+        if (!player || !(player.surface instanceof HTMLVideoElement)) return;
+        resolved.set(surface, { signature: pending.signature, url: player.url });
+        noteTypes.set(key, 'video');
+        if (state.remaining && !state.selected.includes(key)) toggle({ ...card, url: player.url });
+        return finish();
+      }
+      const current = Array.from(picks.values()).find(pick => pick.surface === surface);
+      if (!current || signature(current) !== pending.signature) return finish('卡片已变化，请重新锚定');
+      const url = detailUrl || current.url;
+      if (!url) return;
+      if (!isPlatformUrl(state, url) || !workKey(state.platform, url, true) ||
+          (current.url && workKey(state.platform, current.url) !== workKey(state.platform, url))) return finish('笔记链接不一致，请重试');
+      resolved.set(surface, { signature: pending.signature, url });
+      finish();
+      void verifyNote({ ...current, url });
+      return;
+    }
+    if (state.platform !== 'douyin') return finish();
     const activeId = douyinVideoId(location.href);
     if (location.href !== page && (!activeId || (location.pathname !== new URL(page).pathname && !location.pathname.startsWith('/video/')))) {
       return finish('页面已切换，已取消锚定');
@@ -285,7 +356,7 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
   const observe = (root: ParentNode) => {
     observer.observe(root, {
       subtree: true, childList: true, attributes: true,
-      attributeFilter: [...douyinCardAttributes, 'hidden', 'aria-hidden', 'class', 'inert']
+      attributeFilter: [...douyinCardAttributes, 'hidden', 'aria-hidden', 'class', 'inert', 'data-note-type', 'data-type', 'aria-label']
     });
     root.addEventListener('scroll', schedule, true);
     root.addEventListener('load', schedule, true);
@@ -304,13 +375,19 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
     const picks = findPicks(state, blocked ? [] : roots);
     resolvePending(picks, blocked);
     const selected = new Set(state.selected);
+    for (const [key, pick] of picks) {
+      if (!pick.checkNote || typeof key !== 'string' || selected.has(key)) continue;
+      if (noteTypes.get(key) === 'image') picks.delete(key);
+      if (noteTypes.get(key) === 'video') pick.checkNote = false;
+    }
     for (const [key, button] of buttons) if (!picks.has(key)) {
       button.remove();
       buttons.delete(key);
     }
-    hint.hidden = !pending && !notice && picks.size > 0 && state.remaining > 0;
-    hint.textContent = blocked || (pending ? '正在识别这条视频…' : notice) ||
-      (state.remaining === 0 ? '已选满 60 条，请取消部分选择或先下载' : '未找到视频卡片，请滚动查看结果或打开视频详情');
+    hint.hidden = !pending && !checking && !notice && picks.size > 0 && state.remaining > 0;
+    hint.textContent = blocked || (pending || checking ? '正在识别这条视频…' : notice) ||
+      (state.remaining === 0 ? '已选满 60 条，请取消部分选择或先下载' : state.platform === 'xiaohongshu'
+        ? '未找到可选视频，请在「筛选」中选择「视频」或打开视频笔记' : '未找到视频卡片，请滚动查看结果或打开视频详情');
     for (const [key, pick] of picks) {
       const { surface, url, title } = pick;
       const checked = typeof key === 'string' && selected.has(key);
@@ -323,11 +400,12 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
         buttons.set(key, button);
       }
       position(button, surface, host);
-      button.textContent = pending?.surface === surface ? '识别中…' : checked ? '✓ 已锚定' : '＋ 锚定';
-      button.disabled = pending?.surface === surface || (!checked && state.remaining === 0);
+      const busy = pending?.surface === surface || checking?.url === url;
+      button.textContent = busy ? '识别中…' : checked ? '✓ 已锚定' : pick.checkNote ? '识别锚定' : '＋ 锚定';
+      button.disabled = busy || (!checked && (state.remaining === 0 || Boolean(checking && pick.checkNote)));
       button.setAttribute('aria-pressed', String(checked));
       button.setAttribute('aria-label', `${checked ? '取消锚定' : '锚定'} ${title}`);
-      button.title = title;
+      button.title = pick.checkNote && !checked ? `检查「${title}」，确认是视频后自动锚定` : title;
       button.onclick = event => {
         event.preventDefault();
         event.stopPropagation();
@@ -335,8 +413,9 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
         const current = findPicks(state, roots).get(key);
         if (current?.surface !== surface || current.url !== url || (original && signature(current) !== original)) return schedule();
         finish();
-        if (url) toggle(cardData(current));
-        else void start(current);
+        if (!url) void start(current);
+        else if (pick.checkNote && !checked) void verifyNote(current);
+        else toggle(cardData(current));
       };
     }
   };
@@ -352,6 +431,7 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
     },
     update(next: VideoPickerState) { state = next; render(); },
     dispose() {
+      checking = undefined;
       finish();
       cancelAnimationFrame(frame);
       observer.disconnect();

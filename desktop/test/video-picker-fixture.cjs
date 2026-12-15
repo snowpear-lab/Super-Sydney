@@ -5,6 +5,9 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+
 async function until(check, label, timeout = 4000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
@@ -22,7 +25,7 @@ function press(contents, left, top) {
 
 async function verify() {
   const directory = app.getPath('userData');
-  const { bindDouyinPickerNavigation } = require(path.join(directory, 'main/video-picker-navigation.cjs'));
+  const { bindPickerNavigation } = require(path.join(directory, 'main/video-picker-navigation.cjs'));
   const window = new BrowserWindow({
     show: false, width: 960, height: 700,
     webPreferences: {
@@ -32,7 +35,7 @@ async function verify() {
   });
   const contents = window.webContents;
   const selections = [];
-  const capture = bindDouyinPickerNavigation(contents, () => true);
+  const capture = bindPickerNavigation(contents, 'douyin', () => true);
   contents.setWindowOpenHandler(({ url }) => {
     capture(url);
     return { action: 'deny' };
@@ -318,8 +321,8 @@ async function verifyDownload(directory) {
     contents.debugger.attach();
     const clickAnchor = async (left = 30) => {
       await until(() => view.state().visible && !view.state().loading && contents.executeJavaScript(
-        `new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() =>
-          resolve(document.elementFromPoint(${left}, 28)?.parentElement === document.documentElement))))`), '显示卡片锚定按钮');
+        `document.elementFromPoint(${left}, 28)?.parentElement === document.documentElement`), '显示卡片锚定按钮');
+      await delay(80);
       for (const type of ['mousePressed', 'mouseReleased']) {
         await contents.debugger.sendCommand('Input.dispatchMouseEvent', {
           type, x: left, y: 28, button: 'left', clickCount: 1, buttons: type === 'mousePressed' ? 1 : 0
@@ -431,6 +434,8 @@ async function verifyXhs(registry, view, window, evaluate, sample) {
   const platform = session.fromPartition(config.partition);
   const origin = 'https://www.xiaohongshu.com';
   const detail = `${origin}/search_result/abcd?source=card`;
+  const unmarked = `${origin}/search_result/efgh?source=cover`;
+  const photo = `${origin}/explore/photo`;
   const media = 'https://sns-video-qc.xhscdn.com/stream/video/clip';
   const requests = [];
   platform.protocol.handle('https', request => {
@@ -442,12 +447,19 @@ async function verifyXhs(registry, view, window, evaluate, sample) {
       return new Response(fs.readFileSync(sample), { headers });
     }
     const html = request.url === config.home ? '<textarea placeholder="写评论"></textarea>' :
-      request.url === detail ? `<main class="note-container"><video width="400" height="300" preload="none" src="${media}"></video><p id="detail-desc">笔记正文</p></main>` :
+      [detail, unmarked].includes(request.url) ? `<main class="note-container"><video width="400" height="300" preload="none" src="${media}"></video><p id="detail-desc">笔记正文</p></main>` :
+      request.url === photo ? `<main class="note-container"><div class="swiper-wrapper"><img width="350" height="260"></div><p id="detail-desc">图文笔记</p></main>` :
       url.pathname === '/search_result' ? `
-        <section class="note-item" style="width:230px;height:280px">
+        <style>.results{display:flex}.results section{width:230px;height:280px}.cover,img{display:block;width:215px;height:195px}</style>
+        <div class="results"><section class="note-item">
           <a href="/explore/abcd"></a><a class="cover" href="${detail}"><span class="playIcon"></span></a>
           <div class="title">视频笔记</div><a href="/user/profile/owner">作者主页</a>
-        </section>
+        </section><section class="note-item">
+          <a hidden href="/explore/efgh"></a><a class="cover" href="${unmarked}"><img></a>
+          <div class="title">实习找继任</div><a href="/user/profile/owner">作者主页</a>
+        </section><section class="note-card">
+          <a class="cover" href="${photo}"><img></a><div class="title">城市街景</div>
+        </section><section class="note-item"><a href="/search_result?keyword=other">大家都在搜</a></section></div>
         <header></header><script>
           const root = document.querySelector('header').attachShadow({mode:'open'});
           root.innerHTML = '<div class="input-box"><div role="searchbox"><input id="search-input" aria-label="搜索"></div><button class="search-icon" style="width:30px;height:30px"></button></div>';
@@ -468,12 +480,21 @@ async function verifyXhs(registry, view, window, evaluate, sample) {
     assert.equal(requests.length, 2);
     await evaluate('window.sydney.setVideoPicker(true)');
     const contents = window.contentView.children[0].webContents;
-    await until(() => contents.executeJavaScript('document.elementFromPoint(32,28)?.parentElement === document.documentElement'), '小红书锚定按钮');
     contents.debugger.attach();
-    for (const type of ['mousePressed', 'mouseReleased']) {
-      await contents.debugger.sendCommand('Input.dispatchMouseEvent', { type, x: 32, y: 28, button: 'left', clickCount: 1 });
-    }
+    const hasButton = left => contents.executeJavaScript(`document.elementFromPoint(${left},28)?.parentElement === document.documentElement`);
+    const click = async left => {
+      await until(() => hasButton(left), `小红书锚定按钮 ${left}`);
+      await delay(80);
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await contents.debugger.sendCommand('Input.dispatchMouseEvent', { type, x: left, y: 28, button: 'left', clickCount: 1 });
+      }
+    };
     const anchors = () => evaluate('window.sydney.setVideoPicker(true)');
+    await until(() => hasButton(32), '带播放标记的笔记');
+    assert.equal(await hasButton(722), false);
+    assert.equal(await hasButton(262), true, '没有播放图标的笔记也能点选核实');
+    assert.equal(requests.length, 2, '选择前不打开任何笔记');
+    await click(32);
     await until(async () => (await anchors()).length === 1, '锚定小红书视频笔记');
     const [anchor] = await anchors();
     assert.equal(anchor.url, detail);
@@ -482,6 +503,48 @@ async function verifyXhs(registry, view, window, evaluate, sample) {
     assert.deepEqual(fs.readFileSync(result.videoPath), fs.readFileSync(sample));
     assert.equal(fs.readFileSync(result.copyPath, 'utf8'), '笔记正文\n');
     assert.deepEqual(requests.slice(2), [detail, media]);
+    await click(262);
+    await until(async () => (await anchors()).length === 1, '无图标笔记核实后锚定');
+    const [checked] = await anchors();
+    assert.equal(checked.url, unmarked);
+    assert.equal(checked.title, '实习找继任');
+    assert.deepEqual(requests.slice(4), [unmarked]);
+    await click(262);
+    await until(async () => !(await anchors()).length, '取消已核实笔记');
+    await click(492);
+    await until(() => requests.includes(photo), '点击才检查图文笔记');
+    await until(async () => !(await hasButton(492)), '确认图文后不再显示锚定按钮');
+    assert.equal((await anchors()).length, 0);
+    assert.deepEqual(requests.slice(4), [unmarked, photo]);
+    const resultsPage = contents.getURL();
+    await contents.executeJavaScript(`
+      document.querySelector('.results').innerHTML = '<section class="note-item"><img><div class="title">新窗口笔记</div></section>' +
+        '<section class="note-card"><img><div class="title">原页播放</div></section>';
+      const cards = document.querySelectorAll('.results section');
+      cards[0].onclick = () => { document.title = '打开新窗口'; window.open('${unmarked}', '_blank'); };
+      cards[1].onclick = () => {
+        history.pushState(null, '', '/search_result/opened?source=click');
+        document.body.insertAdjacentHTML('beforeend', '<main class="note-container" style="position:fixed;inset:0"><video width="400" height="300" preload="none" src="${media}"></video><p id="detail-desc">原页正文</p></main>');
+      };
+      true;
+    `);
+    await anchors();
+    await click(32);
+    await until(() => contents.getTitle() === '打开新窗口', '新卡片收到点击');
+    await until(async () => (await anchors()).length === 1, '新窗口笔记自动核实');
+    assert.equal((await anchors())[0].url, unmarked);
+    assert.equal(contents.getURL(), resultsPage);
+    await click(32);
+    await until(async () => !(await anchors()).length, '取消无链接的笔记');
+    await click(262);
+    await until(async () => (await anchors()).length === 1, '同页打开播放器后自动锚定');
+    const [opened] = await anchors();
+    assert.equal(opened.url, `${origin}/search_result/opened?source=click`);
+    const [saved] = await evaluate(`window.sydney.collectVideoSelection(['${opened.id}'])`);
+    assert.equal(saved.status, 'collected', saved.error);
+    assert.equal(fs.readFileSync(saved.copyPath, 'utf8'), '原页正文\n');
+    assert.deepEqual(fs.readFileSync(saved.videoPath), fs.readFileSync(sample));
+    assert.deepEqual(requests.slice(6), [unmarked, media]);
   } finally {
     platform.protocol.unhandle('https');
   }

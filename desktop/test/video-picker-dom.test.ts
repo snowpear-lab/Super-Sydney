@@ -58,8 +58,8 @@ test('从无链接搜索卡片直接锚定、取消和下载，遇到验证或�
   delete env.ELECTRON_RUN_AS_NODE;
   const electron = createRequire(import.meta.url)('electron');
   const result = spawnSync(electron, [`--user-data-dir=${directory}`, path.join(import.meta.dirname, 'video-picker-fixture.cjs')], {
-    env, timeout: 30_000, windowsHide: true, encoding: 'utf8'
+    env, timeout: 50_000, windowsHide: true, encoding: 'utf8'
   });
-  assert.ifError(result.error);
+  if (result.error) throw new Error(`${result.error.message}\n${result.stderr || result.stdout}`);
   assert.equal(result.status, 0, result.stderr || result.stdout);
 });

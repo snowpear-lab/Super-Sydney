@@ -7,6 +7,7 @@ export type PlayerMedia = { urls: string[]; seconds: number; width: number; heig
 
 export type CollectionPage = {
   barrier?: string;
+  noteType?: 'image' | 'video';
   mediaError?: string;
   title?: string;
   copyText?: string;
@@ -17,7 +18,7 @@ export type CollectionPage = {
   playerPending?: boolean;
 };
 
-function readDetail(check: typeof pageBarrier, identify: typeof workKey, platform: string): CollectionPage {
+function readDetail(check: typeof pageBarrier, identify: typeof workKey, platform: string, checkNote: boolean): CollectionPage {
   const roots: ParentNode[] = [document];
   for (const app of document.querySelectorAll('wujie-app')) if (app.shadowRoot) roots.unshift(app.shadowRoot);
   const visible = (element: Element) => {
@@ -28,7 +29,7 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
   };
   const barrier = check(roots, visible);
   if (barrier) return { barrier };
-  const excluded = 'aside, nav, [class*="recommend-card"], .bili-video-card, .note-item, [data-e2e="search-card-item"], [class*="related-list"], [class*="comment-list"]';
+  const excluded = 'aside, nav, [class*="recommend-card"], .bili-video-card, .note-item, .note-card, [data-e2e="search-card-item"], [class*="related-list"], [class*="comment-list"]';
   const all = <ElementType extends HTMLElement>(selector: string) => roots.flatMap(root =>
     Array.from(root.querySelectorAll<ElementType>(selector)).filter(element => visible(element) && !element.closest(excluded)));
   const inFrame = (element: Element) => {
@@ -42,7 +43,7 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
   if (platform === 'douyin' && /^\/search(?:\/|$)/.test(location.pathname) && !active) return { media: [] };
   const videos = all<HTMLVideoElement>('video').filter(inFrame).filter(element => !active || active.contains(element))
     .filter(element => {
-      if (platform !== 'douyin') return true;
+      if (platform !== 'douyin' && platform !== 'xiaohongshu') return true;
       const rect = element.getBoundingClientRect();
       return rect.width >= 64 && rect.height >= 64 && !element.closest('header, [data-e2e="header-ui"]');
     })
@@ -65,6 +66,12 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
   } else if (platform === 'xiaohongshu') {
     if (!identify(platform, location.href, true)) return { media: [] };
     confirmedPlayer = videos.length === 1;
+    if (checkNote) {
+      if (confirmedPlayer) return { noteType: 'video' };
+      const gallery = all('.note-container .swiper-wrapper img, .note-container .image-container img, [class*="note-detail"] .swiper-slide img');
+      if (!video && gallery.some(inFrame) && performance.now() > 1200) return { noteType: 'image' };
+      return {};
+    }
   }
   const scope = active || video?.closest('article');
   const text = (selector: string) => {
@@ -165,12 +172,12 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
   };
 }
 
-export function videoDetailScripts(platform: string) {
-  const script = `(${readDetail.toString()})(${pageBarrier.toString()}, ${workKey.toString()}, ${JSON.stringify(platform)})`;
+export function videoDetailScripts(platform: string, checkNote = false) {
+  const script = `(${readDetail.toString()})(${pageBarrier.toString()}, ${workKey.toString()}, ${JSON.stringify(platform)}, ${checkNote})`;
   const ready = `(() => {
     const data = ${script};
-    if (data.barrier || data.mediaError) return true;
-    if (data.playerPending || !data.media.length) return false;
+    if (data.barrier || data.mediaError || data.noteType) return true;
+    if (data.playerPending || !data.media?.length) return false;
     if (data.playerMedia) return true;
     return performance.now() > 4000 || Boolean(data.copyText && data.media.some(url => url.startsWith('https:')));
   })()`;

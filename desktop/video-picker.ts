@@ -12,7 +12,8 @@ ipcRenderer.on('video-picker:state', (_event, state: VideoPickerState | null) =>
   }
   picker ??= mountVideoPicker(
     card => ipcRenderer.send('video-picker:toggle', card),
-    request => ipcRenderer.invoke('video-picker:resolve', request)
+    request => ipcRenderer.invoke('video-picker:resolve', request),
+    url => ipcRenderer.invoke('video-picker:check-note', url)
   );
   picker.update(state);
 });

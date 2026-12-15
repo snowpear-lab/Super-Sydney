@@ -19,10 +19,11 @@ import { listXhsAccounts } from './xhs-store';
 import { xhsPartitionName, xhsSearchUrl } from './xhs-view';
 import { isPlatformUrl, type VideoPublisherConfig, VideoPlatformRegistry } from './video-platforms';
 import { pageBarrier, videoSearchScript, type SearchAttempt } from './video-search';
-import { matchesSelectedWork, type CollectionPage } from './video-collection-dom';
+import { matchesSelectedWork, videoDetailScripts, type CollectionPage } from './video-collection-dom';
+import { workKey } from './video-work-url';
 import type { MediaFetch } from './video-collection-hls';
 import { pageMediaFetch } from './video-collection-page';
-import { bindDouyinPickerNavigation } from './video-picker-navigation';
+import { bindPickerNavigation } from './video-picker-navigation';
 
 const PAGE_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 240_000;
@@ -402,11 +403,30 @@ export class VideoPublisherView {
     const current: PlatformView = { view, loading: false, error: '', started: false, navigation: 0 };
     const changed = () => { if (this.currentPlatform === platform) this.notify(platform); };
     const contents = view.webContents;
-    const captureDetail = this.scope === 'video-collect' && platform === 'douyin'
-      ? bindDouyinPickerNavigation(contents, () => this.attachedPlatform === platform && !!this.picker?.state(platform))
+    const captureDetail = this.scope === 'video-collect' && (platform === 'douyin' || platform === 'xiaohongshu')
+      ? bindPickerNavigation(contents, platform, () => this.attachedPlatform === platform && !!this.picker?.state(platform))
       : undefined;
     if (this.scope === 'video-collect') {
       contents.on('dom-ready', () => this.refreshPicker(platform));
+      if (platform === 'xiaohongshu') {
+        let checking = false;
+        contents.ipc.handle('video-picker:check-note', async (event, url: string) => {
+          if (checking || event.senderFrame !== contents.mainFrame || this.attachedPlatform !== platform ||
+              !this.picker?.state(platform) || !isPlatformUrl(config, contents.getURL()) || typeof url !== 'string' ||
+              url.length > 4096 || !isPlatformUrl(config, url) || !workKey(platform, url, true)) return {};
+          checking = true;
+          try {
+            const { ready, script } = videoDetailScripts(platform, true);
+            return await this.inspectPage<CollectionPage, CollectionPage>(platform, url, ready, script, 5000,
+              async (finalUrl, data) => {
+                if (data.barrier) return { barrier: data.barrier };
+                return matchesSelectedWork(config, url, finalUrl) ? { noteType: data.noteType } : {};
+              });
+          } finally {
+            checking = false;
+          }
+        });
+      }
       contents.ipc.on('video-picker:toggle', (event, card: Partial<VideoCollectionAnchor>) => {
         if (event.senderFrame !== contents.mainFrame || this.attachedPlatform !== platform ||
             !isPlatformUrl(config, contents.getURL()) || this.liveContents(platform) !== contents) return;
