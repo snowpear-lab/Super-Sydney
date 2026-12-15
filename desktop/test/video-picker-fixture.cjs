@@ -198,6 +198,9 @@ async function verify() {
   contents.send('video-picker:state', { ...state, platform: 'bilibili', hosts: ['bilibili.com'] });
   await render(`document.body.innerHTML = '<article class="bili-video-card"><a href="https://www.bilibili.com/video/BV123?p=2"><h3>B站分集</h3></a></article>';`);
   assert.equal((await click(0))?.url, 'https://www.bilibili.com/video/BV123?p=2');
+  contents.send('video-picker:state', { ...state, platform: 'douyin', hosts: ['douyin.com'] });
+  await render(`document.body.innerHTML = '<div class="search-result-list"><div class="result-entry"><a href="/video/7461234567890123477"><img><h3>鏂扮増鎼滅储鍗＄墖</h3><span>@鏂颁綔鑰?/span><span>01:18</span></a></div></div>';`);
+  assert.equal((await click(0))?.url, 'https://www.douyin.com/video/7461234567890123477');
   contents.session.protocol.unhandle('https');
   await verifyDownload(directory);
   window.destroy();

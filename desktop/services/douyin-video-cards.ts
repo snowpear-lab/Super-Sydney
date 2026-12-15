@@ -6,8 +6,16 @@ const linkAttributes = ['href', 'data-href', 'data-url'];
 export const douyinCardAttributes = [...videoIds, ...cardIds, ...linkAttributes, 'data-e2e', 'src', 'poster'];
 
 const listItem = 'li, article, [role="listitem"]';
-const cardSelector = '[data-e2e="search-card-item"], [data-e2e="search-video-card"], .video-card, .video-list-item';
-const videoMarker = '[data-e2e="search-result-video"], [data-e2e="video-desc"], [data-e2e="video-duration"], video';
+const cardSelector = [
+  '[data-e2e="search-card-item"]', '[data-e2e="search-video-card"]', '[data-e2e="search-result-card"]',
+  '[data-e2e="search-result-item"]', '[data-e2e*="search"][data-e2e*="card"]',
+  '[class*="search-card" i]', '[class*="search-result-card" i]', '[class*="video-card" i]',
+  '.video-card', '.video-list-item'
+].join(',');
+const videoMarker = [
+  '[data-e2e="search-result-video"]', '[data-e2e="video-desc"]', '[data-e2e="video-duration"]',
+  '[data-e2e="search-card-title"]', 'video'
+].join(',');
 const cover = 'img, [style*="background-image"]';
 const videoIdentity = [
   ...videoIds.map(name => `[${name}]`),
@@ -70,7 +78,8 @@ function searchSurface(seed: HTMLElement, allowed: (element: HTMLElement) => boo
 
 export function* douyinSearchCards(root: ParentNode, allowed: (element: HTMLElement) => boolean) {
   const seen = new Set<HTMLElement>();
-  const seeds = `${listItem}, ${cardSelector}, ${videoIdentity}, ${videoMarker}, ${cover}`;
+  const seeds = `${listItem}, ${cardSelector}, ${videoIdentity}, ${videoMarker}, ${cover}, ` +
+    'a[href*="/video/"], a[href*="modal_id="], [data-href*="/video/"], [data-url*="/video/"]';
   for (const seed of root.querySelectorAll<HTMLElement>(seeds)) {
     if (!(seed instanceof HTMLElement)) continue;
     const surface = searchSurface(seed, allowed);
