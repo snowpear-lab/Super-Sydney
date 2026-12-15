@@ -11,3 +11,5 @@ __pycache__/
 /tmp-*/
 /.tmp-*/
 /.dist-*.log
+.codex-build-temp/
+cloud_api/data/
