@@ -210,6 +210,8 @@ export function CollectorTab({ platforms, managePlatforms, navigation, overlay, 
               onClick={() => void run('picker', () => enablePicker(!picking))}>{picking ? '退出选片' : '选择视频'}</button>
             <button type="button" className="button button-secondary button-small" disabled={Boolean(busy) || !anchors.length}
               onClick={() => switchPane('anchors')} aria-live="polite">核对已选 {anchors.length}</button>
+            {searched.length > 0 && <button type="button" className="button button-secondary button-small" disabled={Boolean(busy)}
+              onClick={() => switchPane('results')}>返回搜索结果</button>}
             <button type="button" className="button button-primary button-small" disabled={Boolean(busy) || !anchors.length}
               title="将已选作品的视频和可读取的文案保存到本机下载目录" onClick={() => collect()} aria-live="polite">
               {busy === 'collect' ? `正在下载 ${progress?.index ?? 1}/${progress?.total ?? anchors.length}` : '下载视频和文案'}

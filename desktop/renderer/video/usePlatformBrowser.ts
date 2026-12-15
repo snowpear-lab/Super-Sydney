@@ -51,8 +51,12 @@ export function usePlatformBrowser(
   }, [setBounds]);
 
   useLayoutEffect(() => {
-    if (!overlay) reportBounds();
-  }, [overlay, showExpanded, reportBounds, viewState?.error, platforms]);
+    if (overlay) {
+      void close().catch(() => undefined);
+      return;
+    }
+    reportBounds();
+  }, [close, overlay, showExpanded, reportBounds, viewState?.error, platforms]);
 
   useEffect(() => {
     if (!showExpanded) return;

@@ -624,6 +624,14 @@ async function verifySearch(registry, view, window, evaluate, activate, sample, 
       select.value = 'results';
       select.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
+    await until(() => window.contentView.children.length === 0, '返回搜索结果时摘除平台网页');
+    assert.equal(await evaluate('document.querySelectorAll(\'.collector-table tbody tr\').length'), 4);
+    await evaluate(`document.querySelector('.collector-table tbody .button').click()`);
+    await until(() => view.state().visible && view.state().url.endsWith('/video/7461234567890123490'), '从搜索结果查看原作');
+    await until(() => evaluate(`!!${button('返回搜索结果')} && !${button('返回搜索结果')}.disabled`), '显示返回搜索结果按钮');
+    await evaluate(`${button('返回搜索结果')}.click()`);
+    await until(() => window.contentView.children.length === 0, '点击返回搜索结果后摘除平台网页');
+    assert.equal(await evaluate('document.querySelectorAll(\'.collector-table tbody tr\').length'), 4);
     await evaluate(`document.querySelector('.collector-topics summary').click()`);
     await evaluate(`document.querySelector('.collector-topics details button').click()`);
     await until(() => view.state().visible && view.state().url.endsWith('/video/7461234567890123490'), '从选题打开对应的参考作品');
