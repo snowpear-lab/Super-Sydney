@@ -669,8 +669,9 @@ export class VideoPublisherView {
     const page = live?.getURL();
     if (live && page && matchesSelectedWork(this.config(platform), url, page)) {
       const data: CollectionPage | null = await live.executeJavaScriptInIsolatedWorld(1025, [{ code: script }]).catch(() => null);
+      const hasSource = data?.media?.some(source => source.startsWith('https:')) || (platform === 'xiaohongshu' && data?.playerMedia);
       if (data && !live.isDestroyed() && live.getURL() === page &&
-          (data.barrier || data.mediaError || (!fresh && !data.playerPending && data.media?.some(source => source.startsWith('https:'))))) {
+          (data.barrier || data.mediaError || (!fresh && !data.playerPending && hasSource))) {
         return read(page, data, live);
       }
     }

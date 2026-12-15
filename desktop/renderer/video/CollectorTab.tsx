@@ -99,7 +99,10 @@ export function CollectorTab({ platforms, managePlatforms, navigation, overlay, 
     const texts = items.filter(item => item.copyPath).length;
     setWarnings(items.filter(item => item.error));
     switchPane('history');
-    notify(`已保存 ${saved} 个视频文件和 ${texts} 份 TXT`);
+    const previous = retryId && history.find(item => item.id === retryId);
+    if (previous && previous.platform === 'xiaohongshu' && previous.videoPath && items[0]?.videoPath) {
+      notify(previous.videoPath === items[0].videoPath ? '抽检未发现小红书水印，已保留原文件' : '已另存新视频，原文件已保留');
+    } else notify(`已保存 ${saved} 个视频文件和 ${texts} 份 TXT`);
   });
   const saveCopy = (id: string) => void run('copy', async () => {
     const item = await window.sydney.saveCollectedCopy(id);
@@ -262,6 +265,11 @@ export function CollectorTab({ platforms, managePlatforms, navigation, overlay, 
             {item.copyText && item.copyText !== item.title && <p>{item.copyText}</p>}
             {item.error && <p className="site-error">{item.error}</p>}
             <div className="publisher-pack-actions">
+              {item.platform === 'xiaohongshu' && item.status === 'collected' && item.videoPath &&
+                <button type="button" className="button button-secondary button-small" disabled={Boolean(busy)}
+                  title="抽检已保存的视频，发现小红书水印时尝试从同一笔记另存其他版本" onClick={() => collect(item.id)}>
+                  {busy === item.id ? '正在检查…' : '检查无水印版本'}
+                </button>}
               {item.status !== 'collected' && <button type="button" className="button button-secondary button-small" disabled={Boolean(busy)}
                 onClick={() => collect(item.id)}>{busy === item.id ? '正在重试…' : '重试此条'}</button>}
               {!item.copyPath && (item.copyText || item.description || item.platform === 'douyin') &&

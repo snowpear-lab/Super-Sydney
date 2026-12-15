@@ -431,6 +431,11 @@ async function verifyDownload(directory) {
       const input = path.join(directory, 'picture.mp4');
       const rejected = path.join(directory, 'wrong.mp4');
       const expected = { width: 160, height: 120, seconds: 2 };
+      const complete = path.join(directory, 'complete.mp4');
+      const preserved = path.join(directory, 'preserved.mp4');
+      execFileSync('ffmpeg', ['-v', 'error', '-i', split.videoPath, '-c', 'copy', '-metadata', 'title=原片', complete], { windowsHide: true });
+      await remuxCollectedVideo(complete, 'mov', preserved, expected);
+      assert.deepEqual(fs.readFileSync(preserved), fs.readFileSync(complete));
       await assert.rejects(remuxCollectedVideo(input, 'mov', rejected, expected), /未完整读取画面和声音/);
       await assert.rejects(remuxCollectedVideo(input, 'mov', rejected, { ...expected, second: input }), /同一作品/);
       await assert.rejects(remuxCollectedVideo(input, 'mov', rejected, { ...expected, seconds: 30 }), /时长或分辨率/);
@@ -549,6 +554,11 @@ async function verifySearch(registry, view, window, evaluate, activate, sample) 
       assert.deepEqual(visits, ['/video/7461234567890123490', '/search_result/sea']);
       const saved = await evaluate('window.sydney.listVideoCollection()');
       assert.deepEqual(saved.slice(0, 2).map(item => item.status), ['collected', 'collected']);
+      await activate('检查无水印版本');
+      await until(() => evaluate(`document.title.includes('抽检未发现小红书水印')`), '重查已保存的小红书视频');
+      const [checked] = await evaluate('window.sydney.listVideoCollection()');
+      assert.equal(checked.videoPath, saved[0].videoPath);
+      assert.deepEqual(fs.readFileSync(checked.videoPath), fs.readFileSync(sample));
 
       const beforeBili = visits.length;
       const [failed] = await evaluate(`window.sydney.collectVideoResults(['${biliId}'])`);

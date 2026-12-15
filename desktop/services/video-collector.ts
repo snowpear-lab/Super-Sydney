@@ -7,6 +7,7 @@ import { writeFileAtomic } from './atomic-file.ts';
 import type { VideoPlatformRegistry } from './video-platforms.ts';
 import type { VideoSearchPage } from './video-picker-dom.ts';
 import { workKey } from './video-work-url.ts';
+import { hasXhsWatermark } from './xhs-video-watermark.ts';
 import {
   fetchPlayback, isPlaybackUrl, MAX_VIDEO_BYTES, mediaChunks, RestrictedPlayback, saveHlsPlayback, UnreadableBlob,
   type MediaFetch, type RemuxPlayback
@@ -26,12 +27,13 @@ const EXTRA_MEDIA_HOSTS = new Map([
   ['shipinhao', ['finder.video.qq.com', 'video.qq.com']]
 ]);
 
-function mediaUrls(hosts: string[], media: unknown, source: string): string[] {
+function mediaUrls(platform: string, hosts: string[], media: unknown, source: string): string[] {
   const urls = new Set<string>();
   if (Array.isArray(media)) for (const value of media.slice(0, 8)) {
     if (typeof value !== 'string' || value.length > 8192) continue;
     if (isPlaybackUrl(hosts, value) || value.startsWith(`blob:${new URL(source).origin}/`)) urls.add(value);
   }
+  if (platform === 'xiaohongshu') return [...urls];
   const rank = (url: string) => url.startsWith('blob:') ? 2 : /\.m3u8(?:[?#]|$)/i.test(url) ? 1 : 0;
   return [...urls].sort((left, right) => rank(left) - rank(right));
 }
@@ -101,6 +103,7 @@ async function writeVideoFile(response: Response, type: string, temporary: strin
 type PlaybackOptions = {
   hosts: string[];
   remux?: RemuxPlayback;
+  checkWatermark?: (file: string) => Promise<boolean>;
   playerMedia?: PlayerMedia;
   progress?: (completed: number, total: number) => void;
 };
@@ -158,6 +161,9 @@ export async function saveCollectionVideo(url: string, base: string, fetchMedia:
     const { size } = await fs.promises.stat(temporary);
     if (size > MAX_VIDEO_BYTES) throw new Error('视频超过 512 MB');
     if (!await hasVideoTrack(temporary, size, extension === 'webm')) throw new Error('文件缺少视频轨道或视频数据不完整');
+    if (await options?.checkWatermark?.(temporary)) {
+      throw new Error('检测到小红书水印，未找到可保存的无水印版本');
+    }
     const target = `${base}.${extension}`;
     try {
       await fs.promises.rename(temporary, target);
@@ -178,19 +184,22 @@ export class VideoCollector {
   private readonly registry: VideoPlatformRegistry;
   private readonly browser: CollectionBrowser;
   private readonly remux?: RemuxPlayback;
+  private readonly checkXhsWatermark: (file: string) => Promise<boolean>;
   private readonly anchors = new Map<string, VideoCollectionAnchor>();
   private readonly searchResults = new Map<string, VideoSearchRow>();
   private readonly previousIds = new Map<string, string>();
   private active = false;
   private picking = false;
 
-  constructor(dataDir: string, registry: VideoPlatformRegistry, browser: CollectionBrowser, downloads = dataDir, remux?: RemuxPlayback) {
+  constructor(dataDir: string, registry: VideoPlatformRegistry, browser: CollectionBrowser, downloads = dataDir,
+    remux?: RemuxPlayback, checkXhsWatermark = hasXhsWatermark) {
     this.file = path.join(dataDir, 'video-collection.json');
     this.legacyDirectory = path.join(dataDir, 'video-collection');
     this.directory = path.join(downloads, 'Super-Sydney', '视频采集');
     this.registry = registry;
     this.browser = browser;
     this.remux = remux;
+    this.checkXhsWatermark = checkXhsWatermark;
   }
 
   list(): VideoCollectionItem[] {
@@ -224,11 +233,11 @@ export class VideoCollector {
     return saved;
   }
 
-  private fileBase(item: VideoCollectionItem): string {
+  private fileBase(item: VideoCollectionItem, replacement = false): string {
     const saved = this.savedPath(item, 'video') || this.savedPath(item, 'copy');
     if (saved) return saved.slice(0, -path.extname(saved).length);
     const name = `${item.platformLabel}-${item.title}`.replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
-    return path.join(this.directory, `${name}-${item.id.slice(0, 12)}`);
+    return path.join(this.directory, `${name}${replacement ? `-另存${Date.now()}` : ''}-${item.id.slice(0, 12)}`);
   }
 
   private writeCopy(item: VideoCollectionItem, base: string, title = item.title): void {
@@ -411,28 +420,34 @@ export class VideoCollector {
           item.author = cleanText(data.author, 80) || anchor.author;
           item.metrics = cleanText(data.metrics, 120) || anchor.metrics;
           item.copyText = cleanText(data.copyText, 12000) || (previous?.copySource !== 'title' && previous?.copyText) || '';
-          item.videoPath = this.savedPath(previous, 'video');
-          item.copyPath = this.savedPath(previous, 'copy');
-          const base = this.fileBase(item);
+          const checkWatermark = config.id === 'xiaohongshu' ? this.checkXhsWatermark : undefined;
+          const cached = this.savedPath(previous, 'video');
+          const replacement = Boolean(cached && checkWatermark && await checkWatermark(cached));
+          item.videoPath = replacement ? '' : cached;
+          item.copyPath = replacement ? undefined : this.savedPath(previous, 'copy');
+          const base = this.fileBase(item, replacement);
           const errors: string[] = [];
-          try { this.writeCopy(item, base, title || previous?.copyText || anchor.title); } catch (error) {
-            errors.push(item.copyText ? `文案写入失败，${errorText(error)}` : errorText(error));
-          }
           if (!item.videoPath) {
             let reason = cleanText(data.mediaError, 120) || '未找到可读取的播放源，可以打开原作核对后重试';
             const playerHosts = PLAYER_CDNS.get(config.id);
             const hosts = [...config.hosts, ...(playerHosts ?? []), ...(EXTRA_MEDIA_HOSTS.get(config.id) ?? [])];
             const playerMedia = playerHosts ? data.playerMedia : undefined;
-            for (const url of data.mediaError ? [] : mediaUrls(hosts, data.media, finalUrl)) {
+            for (const url of data.mediaError ? [] : mediaUrls(config.id, hosts, data.media, finalUrl)) {
               try {
-                item.videoPath = await saveCollectionVideo(url, base, fetchMedia, { hosts, remux: this.remux, progress, playerMedia });
+                item.videoPath = await saveCollectionVideo(url, base, fetchMedia, {
+                  hosts, remux: this.remux, progress, playerMedia, checkWatermark
+                });
                 break;
               } catch (error) {
                 reason = errorText(error);
                 if (error instanceof RestrictedPlayback) break;
               }
             }
+            if (!item.videoPath && replacement) throw new Error(`${reason}。原文件已保留`);
             if (!item.videoPath) errors.push(reason);
+          }
+          try { this.writeCopy(item, base, title || previous?.copyText || anchor.title); } catch (error) {
+            errors.unshift(item.copyText ? `文案写入失败，${errorText(error)}` : errorText(error));
           }
           item.status = !item.videoPath ? 'video-unavailable' : errors.length ? 'copy-unavailable' : 'collected';
           item.error = errors.join('。');

@@ -2,14 +2,16 @@ import { app, ipcMain, shell } from 'electron';
 import type { AppContext } from '../app-context';
 import type { SiteViewBounds, VideoCollectionItem, VideoCollectionProgress, VideoPlatformConfigInput } from '../shared';
 import { VideoCollector } from '../services/video-collector';
-import { remuxCollectedVideo } from '../services/video-render';
+import { remuxCollectedVideo, resolveFfmpeg } from '../services/video-render';
+import { hasXhsWatermark } from '../services/xhs-video-watermark';
 import type { VideoPlatformRegistry } from '../services/video-platforms';
 import type { VideoPublisherView } from '../services/video-publisher-view';
 
 export function registerVideoCollectorIpc(
   ctx: AppContext, registry: VideoPlatformRegistry, publisher: VideoPublisherView, view: VideoPublisherView
 ): void {
-  const collector = new VideoCollector(ctx.dataDir, registry, view, app.getPath('downloads'), remuxCollectedVideo);
+  const collector = new VideoCollector(ctx.dataDir, registry, view, app.getPath('downloads'), remuxCollectedVideo,
+    async file => hasXhsWatermark(file, (await resolveFfmpeg()).ffmpeg));
   const changed = () => {
     view.refreshPicker();
     ctx.window()?.webContents.send('video-collect:anchors-changed', collector.selection());

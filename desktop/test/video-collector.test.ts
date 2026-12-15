@@ -842,6 +842,9 @@ test('小红书锚定后将动态视频或音画分轨交给合并器，保留�
       assert.deepEqual(player, { ...expected, second: urls.length === 2 ? `${target}.track1` : undefined });
       if (player?.second) assert.deepEqual(fs.readFileSync(player.second), mediaFile('soun'));
       fs.writeFileSync(target, mediaFile());
+    }, async file => {
+      assert.deepEqual(fs.readFileSync(file), mediaFile());
+      return false;
     });
     collector.setPicker(true);
     collector.toggle('xiaohongshu', { title: '笔记', url: `${origin}/user/profile/owner/${denied ? 'blocked' : urls.length}` });

@@ -324,11 +324,15 @@ export async function remuxCollectedVideo(source: string, format: 'mov' | 'mpegt
   const tools = await resolveFfmpeg();
   const inputs = player?.second ? [source, player.second] : [source];
   const mapping = player ? await playerTrackMap(tools, inputs, player) : ['-map', '0:v:0', '-map', '0:a:0?'];
-  await runFfmpeg(tools, [
-    '-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror', '-n',
-    ...inputs.flatMap(file => ['-protocol_whitelist', 'file', '-f', format, '-i', file]),
-    ...mapping, '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', target
-  ], 120_000);
+  if (player && !player.second && format === 'mov') {
+    await fs.promises.copyFile(source, target, fs.constants.COPYFILE_EXCL);
+  } else {
+    await runFfmpeg(tools, [
+      '-nostdin', '-hide_banner', '-loglevel', 'error', '-xerror', '-n',
+      ...inputs.flatMap(file => ['-protocol_whitelist', 'file', '-f', format, '-i', file]),
+      ...mapping, '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', target
+    ], 120_000);
+  }
   if (player) {
     const result = await probeVideo(tools, target);
     const durations = [result.seconds, result.videoDuration, result.audioDuration];

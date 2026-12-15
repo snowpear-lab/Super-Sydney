@@ -139,12 +139,15 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
     }
     if (metadataAllowed && !(bili && localBlob)) {
       add(description?.contentUrl);
+      if (platform === 'xiaohongshu') {
+        for (const entry of structured) if (sameWork(entry.url)) add(entry.contentUrl);
+      }
       for (const name of ['og:video:secure_url', 'og:video:url', 'og:video', 'twitter:player:stream']) add(meta(name));
     }
   }
   let playerMedia: PlayerMedia | undefined;
   const blobPlayer = localBlob && confirmedPlayer && videos.length === 1 && !mediaError &&
-    sources.size === 1 && (metadataAllowed || (bili && sameWork(pageUrl, true)));
+    (xhs || sources.size === 1) && (metadataAllowed || (bili && sameWork(pageUrl, true)));
   if (blobPlayer && video.readyState >= 2 &&
       Number.isFinite(video.duration) && video.duration > 0 && video.videoWidth && video.videoHeight) {
     const urls = new Set<string>();
