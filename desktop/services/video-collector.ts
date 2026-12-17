@@ -6,18 +6,20 @@ import type {
 import { writeFileAtomic } from './atomic-file.ts';
 import type { VideoPlatformRegistry } from './video-platforms.ts';
 import type { VideoSearchPage } from './video-picker-dom.ts';
-import { workKey } from './video-work-url.ts';
+import { isPlatformUrl, selectionKey } from './video-work-url.ts';
+import { webPlayerScripts } from './web-video.ts';
 import { isXPage, xDetailScripts, xPostUrl } from './x-video.ts';
 import { hasXhsWatermark } from './xhs-video-watermark.ts';
 import {
   fetchPlayback, isPlaybackUrl, MAX_VIDEO_BYTES, mediaChunks, RestrictedPlayback, saveHlsPlayback, UnreadableBlob,
-  type MediaFetch, type RemuxPlayback
+  type ApproveMedia, type MediaFetch, type RemuxPlayback
 } from './video-collection-hls.ts';
 import {
   cleanText, douyinTitleText, matchesSelectedWork, PLAYER_CDNS, videoAnchor, videoDetailScripts, type CollectionPage, type PlayerMedia
 } from './video-collection-dom.ts';
 
 type CollectionBrowser = {
+  confirmMediaHost?(platform: string, host: string): Promise<boolean>;
   search(platform: string, query: string): Promise<VideoSearchPage['cards']>;
   inspectCollection(platform: string, url: string, ready: string, script: string, timeout: number,
     consume: (finalUrl: string, data: CollectionPage, fetchMedia: MediaFetch) => Promise<void>, fresh?: boolean): Promise<void>;
@@ -28,11 +30,11 @@ const EXTRA_MEDIA_HOSTS = new Map([
   ['shipinhao', ['finder.video.qq.com', 'video.qq.com']]
 ]);
 
-function mediaUrls(platform: string, hosts: string[], media: unknown, source: string): string[] {
+function mediaUrls(platform: string, hosts: string[], media: unknown, source: string, approve?: ApproveMedia): string[] {
   const urls = new Set<string>();
   if (Array.isArray(media)) for (const value of media.slice(0, 8)) {
     if (typeof value !== 'string' || value.length > 8192) continue;
-    if (isPlaybackUrl(hosts, value) || value.startsWith(`blob:${new URL(source).origin}/`)) urls.add(value);
+    if (isPlaybackUrl(hosts, value, approve) || value.startsWith(`blob:${new URL(source).origin}/`)) urls.add(value);
   }
   if (platform === 'xiaohongshu') return [...urls];
   const rank = (url: string) => url.startsWith('blob:') ? 2 : /\.m3u8(?:[?#]|$)/i.test(url) ? 1 : 0;
@@ -102,6 +104,7 @@ async function writeVideoFile(response: Response, type: string, temporary: strin
 }
 
 type PlaybackOptions = {
+  approve?: ApproveMedia;
   hosts: string[];
   remux?: RemuxPlayback;
   checkWatermark?: (file: string) => Promise<boolean>;
@@ -142,7 +145,7 @@ export async function saveCollectionVideo(url: string, base: string, fetchMedia:
   const signal = AbortSignal.timeout(120_000);
   try {
     let extension: string;
-    const response = await fetchPlayback(fetchMedia, url, signal).catch(async error => {
+    const response = await fetchPlayback(fetchMedia, url, signal, options?.approve).catch(async error => {
       if (!(error instanceof UnreadableBlob) || !url.startsWith('blob:') || !options?.playerMedia) throw error;
       await savePlayerMedia(options.playerMedia, temporary, fetchMedia, signal, options);
       return null;
@@ -151,11 +154,11 @@ export async function saveCollectionVideo(url: string, base: string, fetchMedia:
     else {
       const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() || '';
       if (type.includes('mpegurl') || /\.m3u8(?:[?#]|$)/i.test(url)) {
-        if (!options?.remux || !isPlaybackUrl(options.hosts, url)) {
+        if (!options?.remux || !isPlaybackUrl(options.hosts, url, options.approve)) {
           await response.body?.cancel();
           throw new Error('当前播放清单无法合并为视频文件');
         }
-        await saveHlsPlayback(response, url, options.hosts, temporary, fetchMedia, signal, options.remux, options.progress);
+        await saveHlsPlayback(response, url, options.hosts, temporary, fetchMedia, signal, options.remux, options.progress, options.approve);
         extension = 'mp4';
       } else extension = await writeVideoFile(response, type, temporary, signal);
     }
@@ -306,9 +309,10 @@ export class VideoCollector {
 
   pickerState(platform: string): VideoPickerState | null {
     if (!this.picking || this.active) return null;
+    const config = this.registry.get(platform);
     return {
-      platform, hosts: this.registry.get(platform).hosts,
-      selected: this.selection().filter(item => item.platform === platform).map(item => workKey(platform, item.url)),
+      platform, hosts: config.hosts, custom: !config.builtin,
+      selected: this.selection().filter(item => item.platform === platform).map(item => selectionKey(platform, item.url, item.playerKey)),
       remaining: 60 - this.anchors.size
     };
   }
@@ -390,12 +394,13 @@ export class VideoCollector {
     try {
       let records = this.list();
       const blocked = new Map<string, string>();
+      const declined = new Set<string>();
       const results: VideoCollectionItem[] = [];
       for (const anchor of selected) {
         const progress = { index: results.length + 1, total: selected.length, title: anchor.title };
         report(progress);
         const previous = records.find(item => item.id === anchor.id);
-        const item = await this.readSelection(anchor, blocked, previous, (completed, total) =>
+        const item = await this.readSelection(anchor, blocked, declined, previous, (completed, total) =>
           report({ ...progress, segments: { completed, total } }));
         results.push(item);
         if (previous && item.status === 'failed' && (this.savedPath(previous, 'video') || this.savedPath(previous, 'copy'))) continue;
@@ -408,7 +413,7 @@ export class VideoCollector {
     }
   }
 
-  private async readSelection(anchor: VideoCollectionAnchor, blocked: Map<string, string>, previous: VideoCollectionItem | undefined,
+  private async readSelection(anchor: VideoCollectionAnchor, blocked: Map<string, string>, declined: Set<string>, previous: VideoCollectionItem | undefined,
     progress: PlaybackOptions['progress']) {
     const config = this.registry.get(anchor.platform);
     const item: VideoCollectionItem = {
@@ -418,7 +423,8 @@ export class VideoCollector {
     try {
       if (blocked.has(config.id)) throw new Error(blocked.get(config.id));
       const post = xPostUrl(anchor.url);
-      const { ready, script } = post ? xDetailScripts(post) : videoDetailScripts(config.id);
+      const { ready, script } = post ? xDetailScripts(post) : anchor.playerKey
+        ? webPlayerScripts(anchor.playerKey) : videoDetailScripts(config.id, false, !config.builtin);
       await this.browser.inspectCollection(config.id, anchor.url, ready, script, 8500,
         async (finalUrl, data, fetchMedia) => {
           if (data?.barrier) {
@@ -432,6 +438,7 @@ export class VideoCollector {
           } else if (!matchesSelectedWork(config, anchor.url, finalUrl)) {
             throw new Error('详情页与所选作品不一致，请打开原作后重新锚定');
           }
+          if (anchor.playerKey && data.playerKey !== anchor.playerKey) throw new Error('所选视频已切换或播放地址已更新，请在原网页重新锚定');
           const title = config.id === 'douyin' ? douyinTitleText(data.title) : cleanText(data.title, 180);
           item.title = title.slice(0, 180) || anchor.title;
           item.author = cleanText(data.author, 80) || anchor.author;
@@ -449,10 +456,21 @@ export class VideoCollector {
             const playerHosts = PLAYER_CDNS.get(config.id);
             const hosts = post ? ['video.twimg.com'] : [...config.hosts, ...(playerHosts ?? []), ...(EXTRA_MEDIA_HOSTS.get(config.id) ?? [])];
             const playerMedia = playerHosts ? data.playerMedia : undefined;
-            for (const url of data.mediaError ? [] : mediaUrls(config.id, hosts, data.media, finalUrl)) {
+            const approve: ApproveMedia | undefined = config.builtin || post ? undefined : async host => {
+              if (isPlatformUrl(config, `https://${host}/`) || this.registry.get(config.id).mediaHosts?.includes(host)) return true;
+              const key = `${config.id}/${host}`;
+              if (declined.has(key)) return false;
+              if (!await this.browser.confirmMediaHost?.(config.id, host)) {
+                declined.add(key);
+                return false;
+              }
+              this.registry.rememberMediaHost(config.id, host);
+              return true;
+            };
+            for (const url of data.mediaError ? [] : mediaUrls(config.id, hosts, data.media, finalUrl, approve)) {
               try {
                 item.videoPath = await saveCollectionVideo(url, base, fetchMedia, {
-                  hosts, remux: this.remux, progress, playerMedia, checkWatermark
+                  hosts, remux: this.remux, progress, playerMedia, checkWatermark, approve
                 });
                 break;
               } catch (error) {

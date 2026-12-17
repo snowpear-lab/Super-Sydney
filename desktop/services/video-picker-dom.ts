@@ -3,7 +3,8 @@ import { douyinCardAttributes, douyinCardId, douyinSearchCards } from './douyin-
 import type { CollectionPage } from './video-collection-dom.ts';
 import { pageBarrier } from './video-search.ts';
 import { readVideoSearchStats } from './video-search-stats.ts';
-import { douyinVideoId, isPlatformUrl, workKey } from './video-work-url.ts';
+import { douyinVideoId, isPlatformUrl, selectionKey, workKey } from './video-work-url.ts';
+import { playerCards } from './web-video.ts';
 import { isXPage, xPostUrl, xVideoPosts } from './x-video.ts';
 
 type VideoPick = PickCard & { surface: HTMLElement; checkNote?: boolean };
@@ -65,7 +66,7 @@ function signature(pick: VideoPick): string {
   return coverKey(pick) || JSON.stringify([pick.title, pick.author]);
 }
 
-type SearchPlatform = Pick<VideoPickerState, 'platform' | 'hosts'>;
+type SearchPlatform = Pick<VideoPickerState, 'platform' | 'hosts' | 'custom'> & { selected?: string[] };
 
 function findPicks(state: SearchPlatform, roots: ParentNode[], searching = false) {
   const available = searching ? visible : inFrame;
@@ -73,7 +74,7 @@ function findPicks(state: SearchPlatform, roots: ParentNode[], searching = false
   const add = (pick: VideoPick) => {
     const { url, title } = pick;
     if (!title || url.length > 4096 || !isPlatformUrl(state, url)) return;
-    const key = workKey(state.platform, url);
+    const key = selectionKey(state.platform, url, pick.playerKey);
     if (!picks.has(key)) picks.set(key, { ...pick, title: title.slice(0, 160) });
   };
   const activeId = state.platform === 'douyin' && douyinVideoId(location.href);
@@ -83,6 +84,17 @@ function findPicks(state: SearchPlatform, roots: ParentNode[], searching = false
         if (available(post.surface)) add(post);
       }
       continue;
+    }
+    const anchoredPlayers = new Set<HTMLElement>();
+    if (state.custom && root === document) {
+      for (const pick of playerCards(available)) {
+        const chosen = state.selected?.includes(selectionKey(state.platform, pick.url, pick.playerKey));
+        const link = pick.surface.closest<HTMLAnchorElement>('a[href]');
+        if (!chosen && (pick.surface.closest(ignore) || pick.surface.clientWidth < 120 || pick.surface.clientHeight < 80 ||
+            (link?.matches(detailLink) && link.href !== location.href && isPlatformUrl(state, link.href)))) continue;
+        anchoredPlayers.add(pick.surface);
+        add(pick);
+      }
     }
     if (state.platform === 'douyin' && (activeId || /^\/search(?:\/|$)/.test(location.pathname))) {
       if (activeId || root.querySelector(`:is(${modal}) video`)) {
@@ -125,15 +137,24 @@ function findPicks(state: SearchPlatform, roots: ParentNode[], searching = false
       continue;
     }
     const cards = new Map<HTMLElement, Map<string, HTMLAnchorElement>>();
-    const candidates = xhs ? 'a[href]' : `${detailLink}, :is(${cardSelector}) a[href], a:is(${cardSelector})[href]`;
+    const candidates = xhs || state.custom ? 'a[href]' : `${detailLink}, :is(${cardSelector}) a[href], a:is(${cardSelector})[href]`;
     for (const link of root.querySelectorAll<HTMLAnchorElement>(candidates)) {
       if (!link.getAttribute('href') || link.getAttribute('href')?.startsWith('#') || link.closest(ignore) ||
           !isPlatformUrl(state, link.href) || link.href.length > 4096) continue;
       if (!xhs && /\/(?:user|profile|author|login|signup|space|topic)\//i.test(link.pathname)) continue;
       const key = workKey(state.platform, link.href, xhs);
       if (!key) continue;
-      const surface = link.closest<HTMLElement>(xhs ? xhsCard : cardSelector) ?? link;
-      if (!available(surface) || (!xhs && !link.matches(detailLink) && (searching || surface.querySelector(detailLink)))) continue;
+      const surface = link.closest<HTMLElement>(xhs ? xhsCard : state.custom
+        ? `${cardSelector}, figure, li, [role="listitem"], [data-video-id], [itemtype*="VideoObject"]` : cardSelector) ?? link;
+      if (!available(surface)) continue;
+      if (state.custom) {
+        if (link.href === location.href || Array.from(surface.querySelectorAll('video')).some(video => anchoredPlayers.has(video))) continue;
+        const marked = surface.matches('[data-video-id],[itemtype*="VideoObject"],[class*="video" i]') ||
+          surface.querySelector('video,[class*="play-icon" i],[class*="duration" i],[aria-label*="播放"],[aria-label*="play" i]') ||
+          /\b\d{1,3}:\d\d\b/.test(surface.innerText);
+        if (!link.matches(detailLink) && !(marked && (link.querySelector('img,picture') ||
+          surface.querySelectorAll('a[href]').length === 1))) continue;
+      } else if (!xhs && !link.matches(detailLink) && (searching || surface.querySelector(detailLink))) continue;
       if (state.platform === 'douyin' && !/\/video\/[\w-]+|[?&]modal_id=[\w-]+/.test(link.href)) continue;
       if (state.platform === 'bilibili' && !/^\/video\/[\w-]+/.test(link.pathname)) continue;
       const links = cards.get(surface) ?? new Map<string, HTMLAnchorElement>();
@@ -147,13 +168,13 @@ function findPicks(state: SearchPlatform, roots: ParentNode[], searching = false
         if (surface !== card && !available(surface)) continue;
         const title = text(surface, 'h1, h2, h3, .title, [class*="card-title"], [data-e2e="video-desc"], #video-title', 160) ||
           link.title || link.getAttribute('aria-label') || link.innerText?.trim() || surface.querySelector('img')?.alt ||
-          surface.innerText?.trim().split('\n')[0];
+          surface.innerText?.trim().split('\n')[0] || (state.custom && surface.querySelector('video') ? '网页视频' : '');
         const checkNote = xhs && !surface.matches(xhsVideo) && !surface.querySelector(xhsVideo);
         if (checkNote && !surface.querySelector(xhsCover) && !surface.matches('.cover')) continue;
         add({ surface, url: link.href, title: title || (xhs ? '小红书视频笔记' : ''), checkNote });
       }
     }
-    if (searching) continue;
+    if (searching || state.custom) continue;
     if (xhs) {
       for (const surface of root.querySelectorAll<HTMLElement>(xhsCard)) {
         if (cards.has(surface) || surface.closest(ignore) || surface.querySelector(xhsCard) || !inFrame(surface)) continue;
@@ -226,6 +247,7 @@ function cardData(pick: VideoPick): PickCard {
   const { surface, url, title } = pick;
   return {
     url, title,
+    ...(pick.playerKey && { playerKey: pick.playerKey }),
     description: pick.description?.slice(0, 400) || text(surface, '.desc, .description, [class*="video-desc"], [data-e2e="video-desc"], p', 400),
     author: pick.author || text(surface, '.author, .up-name, .username, .user-name, .bili-video-card__info--author, [data-e2e="video-author-name"], [class*="author-name"]', 80),
     metrics: text(surface, '.like-wrapper, [class*="stat"], [class*="play-count"], [data-e2e="video-like-count"], [class*="like-count"]', 120) || pick.metrics
@@ -264,10 +286,19 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
     button[aria-pressed="true"]{background:#096046}
     button:focus-visible{outline:3px solid #ffce52;outline-offset:2px}
     button:disabled{background:#454d59;cursor:default}
+    .manual{left:10px;bottom:10px}
+    .target{position:absolute;inset:0;pointer-events:auto;cursor:crosshair}
+    .manual:not([hidden]) ~ output{max-width:calc(100% - 224px)}
     output{inset:auto 50% 10px auto;transform:translateX(50%);width:max-content;max-width:calc(100% - 44px);white-space:normal;font-weight:500}
   `;
   const hint = document.createElement('output');
-  shadow.append(style, hint);
+  const manual = document.createElement('button');
+  manual.type = 'button';
+  manual.className = 'manual';
+  const target = document.createElement('div');
+  target.className = 'target';
+  target.hidden = true;
+  shadow.append(style, target, manual, hint);
   document.documentElement.append(host);
   let state: VideoPickerState;
   let frame = 0;
@@ -293,6 +324,34 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
   };
   const interrupt = (event: Event) => {
     if (pending && event.isTrusted) finish();
+  };
+  manual.onclick = event => {
+    if (!event.isTrusted) return;
+    target.hidden = !target.hidden;
+    finish();
+  };
+  const cancelManual = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || target.hidden) return;
+    target.hidden = true;
+    finish();
+  };
+  target.onclick = event => {
+    if (!event.isTrusted || target.hidden) return;
+    target.hidden = true;
+    const barrier = pageBarrier(roots, visible);
+    if (barrier || !state.custom || isXPage(location.href) || !isPlatformUrl(state, location.href)) return finish(barrier);
+    const videos = Array.from(document.querySelectorAll('video')).filter(video => {
+      const rect = video.getBoundingClientRect();
+      return visible(video) && !video.closest('[hidden],[inert],[aria-hidden="true"]') &&
+        rect.left <= event.clientX && rect.right >= event.clientX && rect.top <= event.clientY && rect.bottom >= event.clientY;
+    });
+    if (videos.length !== 1) return finish('请点选一个可见的网页视频，暂不支持跨站嵌入的播放器');
+    const [pick] = playerCards(video => video === videos[0]);
+    if (!pick) return finish('无法确认唯一的视频来源，请先播放或打开详情页再选片');
+    const checked = state.selected.includes(selectionKey(state.platform, pick.url, pick.playerKey));
+    if (!checked && !state.remaining) return finish('已选满 60 条');
+    toggle(cardData(pick));
+    finish(checked ? '已取消锚定' : `已锚定「${pick.title.slice(0, 32)}」`);
   };
   const verifyNote = async (pick: VideoPick) => {
     const page = location.href;
@@ -388,10 +447,11 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
   const observe = (root: ParentNode) => {
     observer.observe(root, {
       subtree: true, childList: true, attributes: true,
-      attributeFilter: [...douyinCardAttributes, 'hidden', 'aria-hidden', 'class', 'inert', 'data-note-type', 'data-type', 'aria-label', 'href', 'data-testid']
+      attributeFilter: [...douyinCardAttributes, 'hidden', 'aria-hidden', 'class', 'inert', 'data-note-type', 'data-type', 'aria-label', 'href', 'data-testid', 'src', 'data-src', 'data-hls-src', 'data-video-src']
     });
     root.addEventListener('scroll', schedule, true);
     root.addEventListener('load', schedule, true);
+    root.addEventListener('loadedmetadata', schedule, true);
     root.addEventListener('transitionend', schedule, true);
   };
   const render = () => {
@@ -404,7 +464,10 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
       }
     }
     const blocked = pageBarrier(roots, visible);
-    const picks = findPicks(state, blocked ? [] : roots);
+    manual.hidden = !state.custom || isXPage(location.href) || Boolean(blocked) || !isPlatformUrl(state, location.href);
+    if (manual.hidden) target.hidden = true;
+    manual.textContent = target.hidden ? '手动选片' : '取消选片';
+    const picks = findPicks(state, blocked || !target.hidden ? [] : roots);
     resolvePending(picks, blocked);
     const selected = new Set(state.selected);
     for (const [key, pick] of picks) {
@@ -417,7 +480,7 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
       buttons.delete(key);
     }
     hint.hidden = !pending && !checking && !notice && picks.size > 0 && state.remaining > 0;
-    hint.textContent = blocked || (pending || checking ? '正在识别这条视频…' : notice) ||
+    hint.textContent = blocked || (!target.hidden ? '点击要锚定的视频，按 Esc 取消' : '') || (pending || checking ? '正在识别这条视频…' : notice) ||
       (state.remaining === 0 ? '已选满 60 条，请取消部分选择或先下载' : isXPage(location.href)
         ? '请打开含单个视频的 X 帖子，播放后在视频左上角点「＋ 锚定」' : state.platform === 'xiaohongshu'
         ? '未找到可选视频，请在「筛选」中选择「视频」或打开视频笔记' : '未找到视频卡片，请滚动查看结果或打开视频详情');
@@ -453,6 +516,7 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
     }
   };
   observe(document);
+  window.addEventListener('keydown', cancelManual, true);
   window.addEventListener('resize', schedule);
   const interrupts = ['pointerdown', 'keydown', 'wheel'];
   for (const name of interrupts) window.addEventListener(name, interrupt, true);
@@ -471,9 +535,11 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
       for (const root of roots) {
         root.removeEventListener('scroll', schedule, true);
         root.removeEventListener('load', schedule, true);
+        root.removeEventListener('loadedmetadata', schedule, true);
         root.removeEventListener('transitionend', schedule, true);
       }
       window.removeEventListener('resize', schedule);
+      window.removeEventListener('keydown', cancelManual, true);
       for (const name of interrupts) window.removeEventListener(name, interrupt, true);
       host.remove();
     }

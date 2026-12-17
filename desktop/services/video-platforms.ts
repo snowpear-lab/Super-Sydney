@@ -108,10 +108,21 @@ export class VideoPlatformRegistry {
   save(input: VideoPlatformConfigInput): VideoPlatformConfigView {
     const config = customConfig({ ...input, id: input.id ?? `custom-${randomUUID()}` });
     const existing = this.readCustom();
-    const editing = existing.some(item => item.id === config.id);
+    const editing = existing.find(item => item.id === config.id);
+    // 只有下载时的确认框能新增授权，编辑平台只能撤销。更换首页站点时清空。
+    config.mediaHosts = editing && new URL(editing.home).origin === new URL(config.home).origin
+      ? editing.mediaHosts?.filter(host => !input.mediaHosts || input.mediaHosts.includes(host)) : [];
     if (!editing && existing.length >= MAX_CUSTOM_PLATFORMS) throw new Error(`自定义平台最多 ${MAX_CUSTOM_PLATFORMS} 个`);
     this.writeCustom(editing ? existing.map(item => item.id === config.id ? config : item) : [...existing, config]);
     return platformConfigView(config);
+  }
+
+  rememberMediaHost(id: string, host: string): void {
+    const config = this.get(id);
+    if (config.builtin || !isMediaHost(host)) throw new Error('无法授权该媒体域名');
+    const mediaHosts = [...new Set([...(config.mediaHosts ?? []), host])];
+    if (mediaHosts.length > 24) throw new Error('已记住 24 个媒体域名，请先在平台管理中移除不用的域名');
+    this.writeCustom(this.readCustom().map(item => item.id === id ? { ...item, mediaHosts } : item));
   }
 
   remove(id: string): void {
@@ -152,8 +163,14 @@ export function platformConfigView(config: VideoPublisherConfig): VideoPlatformC
     creator: config.creator,
     upload: config.upload,
     hosts: [...config.hosts],
+    ...(!config.builtin && { mediaHosts: [...(config.mediaHosts ?? [])] }),
     builtin: config.builtin
   };
+}
+
+export function isMediaHost(value: string): boolean {
+  return typeof value === 'string' && value.length <= 253 && /^(?:[a-z0-9-]+\.)+[a-z]{2,}$/.test(value) &&
+    !/\.(?:localhost|local|internal|lan)$/.test(value);
 }
 
 function customConfig(input: VideoPlatformConfigInput): VideoPublisherConfig {
@@ -175,6 +192,7 @@ function customConfig(input: VideoPlatformConfigInput): VideoPublisherConfig {
   if (hosts.size > 12) throw new Error('每个平台最多允许 12 个域名');
   return {
     id, label, home, creator, upload, hosts: [...hosts], builtin: false,
+    mediaHosts: Array.isArray(input.mediaHosts) ? input.mediaHosts.filter(isMediaHost).slice(0, 24) : [],
     partition: `persist:sydney-video-publish-${id}`,
     titleSelectors: [], bodySelectors: [], fileSelectors: []
   };

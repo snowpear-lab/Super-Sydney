@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { net, session, WebContentsView, type BrowserWindow, type WebContents } from 'electron';
+import { dialog, net, session, WebContentsView, type BrowserWindow, type WebContents } from 'electron';
 import type { AppContext } from '../app-context';
 import type {
   OpsPlatformTask,
@@ -20,7 +20,7 @@ import { xhsPartitionName, xhsSearchUrl } from './xhs-view';
 import { isPlatformUrl, type VideoPublisherConfig, VideoPlatformRegistry } from './video-platforms';
 import { pageBarrier, videoSearchScript, type SearchAttempt } from './video-search';
 import { matchesSelectedWork, PLAYER_CDNS, videoDetailScripts, type CollectionPage } from './video-collection-dom';
-import { workKey } from './video-work-url';
+import { selectionKey, workKey } from './video-work-url';
 import { isXPage, xPostUrl } from './x-video';
 import type { MediaFetch } from './video-collection-hls';
 import { pageMediaFetch } from './video-collection-page';
@@ -112,13 +112,13 @@ export class VideoPublisherView {
     const deadline = Date.now() + 18_000;
     const script = videoSearchScript(query, config.hosts);
     const scan = async (): Promise<VideoSearchPage> => {
-      const code = `window.readVideoSearchPage(${JSON.stringify({ platform, hosts: config.hosts })})`;
+      const code = `window.readVideoSearchPage(${JSON.stringify({ platform, hosts: config.hosts, custom: !config.builtin })})`;
       const page: VideoSearchPage = await contents.executeJavaScriptInIsolatedWorld(1024, [{ code }]);
       if (page.error) throw new Error(page.error);
       return page;
     };
     const waitForResults = async (initial: VideoSearchPage, before: string) => {
-      const signature = (page: VideoSearchPage) => JSON.stringify(page.cards.map(card => workKey(platform, card.url)));
+      const signature = (page: VideoSearchPage) => JSON.stringify(page.cards.map(card => selectionKey(platform, card.url, card.playerKey)));
       const previous = signature(initial);
       const timeout = Date.now() + 6500;
       let last = '';
@@ -671,21 +671,35 @@ export class VideoPublisherView {
       timeoutMs, async (finalUrl, data) => ({ finalUrl, data }));
   }
 
+  async confirmMediaHost(platform: string, host: string): Promise<boolean> {
+    const win = this.liveWindow();
+    const config = this.config(platform);
+    if (!win || config.builtin || this.scope !== 'video-collect') return false;
+    const result = await dialog.showMessageBox(win, {
+      type: 'question', title: '确认视频来源', message: `允许从 ${host} 下载视频吗？`,
+      detail: `“${config.label}”（${new URL(config.home).hostname}）使用了新的媒体域名。仅允许你信任的来源，可在平台管理中移除。`,
+      buttons: ['取消', '允许并记住'], defaultId: 0, cancelId: 0, noLink: true
+    });
+    return result.response === 1;
+  }
+
   async inspectCollection(platform: string, url: string, ready: string, script: string, timeout: number,
     consume: (finalUrl: string, data: CollectionPage, fetchMedia: MediaFetch) => Promise<void>, fresh = false): Promise<void> {
     const post = xPostUrl(url);
+    const custom = !this.config(platform).builtin;
     const read = (finalUrl: string, data: CollectionPage, contents: WebContents) => {
       const fetchFromPage = pageMediaFetch(contents, finalUrl);
       return consume(finalUrl, data, (media, options) => post || PLAYER_CDNS.has(platform) || media.startsWith('blob:')
         ? fetchFromPage(media, options) : net.fetch(media, options));
     };
-    const live = post || platform === 'douyin' || platform === 'xiaohongshu' ? this.liveContents(platform) : null;
+    const live = custom || platform === 'douyin' || platform === 'xiaohongshu' ? this.liveContents(platform) : null;
     const page = live?.getURL();
     if (live && page && (post ? isXPage(page) : matchesSelectedWork(this.config(platform), url, page))) {
       const data: CollectionPage | null = await live.executeJavaScriptInIsolatedWorld(1025, [{ code: script }]).catch(() => null);
-      const hasSource = data?.media?.some(source => source.startsWith('https:')) || (platform === 'xiaohongshu' && data?.playerMedia);
+      const hasSource = data?.media?.some(source => source.startsWith('https:') || (custom && source.startsWith('blob:'))) ||
+        (platform === 'xiaohongshu' && data?.playerMedia);
       if (data && !live.isDestroyed() && live.getURL() === page &&
-          (data.barrier || data.mediaError || ((!fresh || post) && !data.playerPending && hasSource))) {
+          (data.barrier || data.mediaError || ((!fresh || custom) && !data.playerPending && hasSource))) {
         return read(page, data, live);
       }
     }

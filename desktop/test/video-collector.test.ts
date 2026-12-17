@@ -70,6 +70,37 @@ test('旧版平台保留原有域名，忽略搜索网址模板', context => {
   assert.equal('searchUrlTemplate' in saved, false);
 });
 
+test('下载授权按平台和完整媒体域名记住，不授予网页导航权限，换站或撤销时清除', context => {
+  const { directory, registry } = environment(context);
+  const first = registry.save({ ...input, mediaHosts: ['injected.org'] });
+  const second = registry.save(input);
+  const host = 'cdn.media.example.org';
+  assert.deepEqual(first.mediaHosts, []);
+  registry.rememberMediaHost(first.id, host);
+  const reopened = new VideoPlatformRegistry(directory);
+  const saved = reopened.get(first.id);
+  assert.deepEqual(saved.mediaHosts, [host]);
+  assert.ok(!isPlatformUrl(saved, `https://${host}/`));
+  assert.deepEqual(reopened.get(second.id).mediaHosts, []);
+  assert.deepEqual(reopened.save({ ...saved, mediaHosts: [] }).mediaHosts, []);
+  reopened.rememberMediaHost(first.id, host);
+  assert.deepEqual(reopened.save({ ...saved, home: 'https://new.example.org/' }).mediaHosts, []);
+  assert.throws(() => reopened.rememberMediaHost('douyin', host), /授权/);
+});
+
+test('自定义平台的第二个播放器在首屏之外时仍要求手动选片', () => {
+  const player = (top: number) => ({
+    getBoundingClientRect: () => ({ top, left: 0, right: 400, bottom: top + 200, width: 400, height: 200 }),
+    closest: () => null
+  });
+  const result = vm.runInNewContext(videoDetailScripts('custom-test', false, true).script, {
+    location: new URL('https://www.example.org/episode/5'), getComputedStyle: () => ({}), innerHeight: 600, innerWidth: 900,
+    document: { body: {}, querySelectorAll: (selector: string) => selector === 'video' ? [player(10), player(1200)] : [] }
+  });
+  assert.match(result.mediaError, /手动选片/);
+  assert.equal(result.media, undefined);
+});
+
 test('内置平台不可修改，拒绝错误的平台地址、域名和 ID', context => {
   const { registry } = environment(context);
   assert.throws(() => registry.remove('bilibili'), /内置/);
@@ -482,6 +513,61 @@ function fixture(context: TestContext) {
   });
   return { collector, details, media, inspected, searches, directory, registry, pick, redirects, cards };
 }
+
+test('自定义网页只读取选中播放器，拒绝的域名在同一批只询问一次，重试重新确认', async context => {
+  const { directory, registry } = environment(context);
+  const config = registry.save(input);
+  const prompts: string[] = [];
+  const calls: string[] = [];
+  let allow = false;
+  let playerKey = '11111111111111';
+  const collector = new VideoCollector(directory, registry, {
+    async search() { return []; },
+    async confirmMediaHost(_platform, host) { prompts.push(host); return allow; },
+    async inspectCollection(_platform, url, _ready, _script, _timeout, consume) {
+      await consume(url, { playerKey, copyText: '已读取正文', media: [
+        'http://example.org/test.mp4', 'https://127.0.0.1/test.mp4', 'https://cdn.example.org/clip.mp4'
+      ] }, async source => {
+        calls.push(source);
+        return new Response(mediaFile(), { headers: { 'content-type': 'video/mp4' } });
+      });
+    }
+  });
+  collector.setPicker(true);
+  for (const url of [config.home, config.home + 'episode']) {
+    collector.toggle(config.id, { title: '视频', playerKey, url });
+  }
+  const ids = collector.selection().map(item => item.id);
+  const result = await collector.collect(ids, () => {});
+  assert.ok(result.every(item => item.status === 'video-unavailable' && item.copyPath && /未允许/.test(item.error)));
+  assert.deepEqual(calls, []);
+  assert.deepEqual(prompts, ['cdn.example.org']);
+  playerKey = '22222222222222';
+  allow = true;
+  const [changed] = await collector.retry(ids[0], () => {});
+  assert.match(changed.error, /重新锚定/);
+  assert.deepEqual(calls, []);
+  playerKey = '11111111111111';
+  const [saved] = await collector.retry(ids[0], () => {});
+  assert.equal(saved.status, 'collected', saved.error);
+  assert.deepEqual(calls, ['https://cdn.example.org/clip.mp4']);
+  assert.deepEqual(prompts, ['cdn.example.org', 'cdn.example.org']);
+});
+
+test('自定义网页的 HLS 分片跨域先确认，拒绝时不请求分片或留下临时文件', async context => {
+  const { directory } = environment(context);
+  const calls: string[] = [];
+  const url = 'https://videos.example.org/movie.m3u8';
+  await assert.rejects(saveCollectionVideo(url, path.join(directory, 'test'), async source => {
+    calls.push(source);
+    return new Response('#EXTM3U\n#EXTINF:1,\nhttps://other.example.org/clip.ts\n#EXT-X-ENDLIST');
+  }, {
+    hosts: ['videos.example.org'], approve: async host => host === 'videos.example.org',
+    remux: async () => assert.fail('不应合并未授权的分片')
+  }), /未允许/);
+  assert.deepEqual(calls, [url]);
+  assert.deepEqual(fs.readdirSync(directory), []);
+});
 
 test('搜索列表跨平台去重，按指标降序取前 N 条，未知值不参与最低值筛选', async context => {
   const { collector, cards, inspected } = fixture(context);

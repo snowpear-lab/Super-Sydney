@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { VideoCollectionAnchor, VideoPlatformConfigView } from '../shared.ts';
-import { isPlatformUrl, workKey } from './video-work-url.ts';
+import { isPlatformUrl, selectionKey, workKey } from './video-work-url.ts';
 import { pageBarrier } from './video-search.ts';
 
 export type PlayerMedia = { urls: string[]; seconds: number; width: number; height: number };
@@ -12,6 +12,7 @@ export const PLAYER_CDNS = new Map([
 ]);
 
 export type CollectionPage = {
+  playerKey?: string;
   postUrl?: string;
   barrier?: string;
   noteType?: 'image' | 'video';
@@ -25,7 +26,7 @@ export type CollectionPage = {
   playerPending?: boolean;
 };
 
-function readDetail(check: typeof pageBarrier, identify: typeof workKey, platform: string, checkNote: boolean, playerCdns: string[]): CollectionPage {
+function readDetail(check: typeof pageBarrier, identify: typeof workKey, platform: string, checkNote: boolean, playerCdns: string[], custom: boolean): CollectionPage {
   const bili = platform === 'bilibili';
   const xhs = platform === 'xiaohongshu';
   const dynamicPlayer = playerCdns.length > 0;
@@ -51,7 +52,9 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
     : '[data-e2e="feed-active-video"], [role="dialog"], .note-container').find(element =>
     inFrame(element) && element.querySelector('video'));
   if (platform === 'douyin' && /^\/search(?:\/|$)/.test(location.pathname) && !active) return { media: [] };
-  const videos = all<HTMLVideoElement>('video').filter(inFrame).filter(element => !active || active.contains(element))
+  const players = all<HTMLVideoElement>('video');
+  if (custom && players.length > 1) return { mediaError: '详情页有多个视频，请打开原作后手动选片' };
+  const videos = players.filter(element => custom || inFrame(element)).filter(element => !active || active.contains(element))
     .filter(element => {
       if (!dynamicPlayer) return true;
       const rect = element.getBoundingClientRect();
@@ -189,9 +192,9 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
   };
 }
 
-export function videoDetailScripts(platform: string, checkNote = false) {
+export function videoDetailScripts(platform: string, checkNote = false, custom = false) {
   const cdns = PLAYER_CDNS.get(platform) ?? [];
-  const script = `(${readDetail.toString()})(${pageBarrier.toString()}, ${workKey.toString()}, ${JSON.stringify(platform)}, ${checkNote}, ${JSON.stringify(cdns)})`;
+  const script = `(${readDetail.toString()})(${pageBarrier.toString()}, ${workKey.toString()}, ${JSON.stringify(platform)}, ${checkNote}, ${JSON.stringify(cdns)}, ${custom})`;
   const ready = `(() => {
     const data = ${script};
     if (data.barrier || data.mediaError || data.noteType) return true;
@@ -220,8 +223,11 @@ export function videoAnchor(config: VideoPlatformConfigView, card: Partial<Video
   const title = cleanText(card?.title, 160);
   const url = cleanText(card?.url, 4096);
   if (!title || url !== card?.url || !isPlatformUrl(config, url)) return null;
-  const id = createHash('sha256').update(`${config.id}\n${workKey(config.id, url)}`).digest('hex');
+  const playerKey = card.playerKey;
+  if (playerKey !== undefined && (config.builtin || typeof playerKey !== 'string' || !/^[a-f0-9]{14}$/.test(playerKey))) return null;
+  const id = createHash('sha256').update(`${config.id}\n${selectionKey(config.id, url, playerKey)}`).digest('hex');
   return {
+    ...(playerKey && { playerKey }),
     id, platform: config.id, platformLabel: config.label, url, title,
     description: cleanText(card.description, 400),
     author: cleanText(card.author, 80), metrics: cleanText(card.metrics, 120)

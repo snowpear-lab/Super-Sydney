@@ -7,6 +7,8 @@ const { setTimeout: delay } = require('node:timers/promises');
 
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND');
+app.commandLine.appendSwitch('no-proxy-server');
 
 async function until(check, label, timeout = 4000) {
   const deadline = Date.now() + timeout;
@@ -253,6 +255,7 @@ async function verifyDownload(directory) {
   const sound = 'https://media.douyinvod.com/sound.mp4';
   const requested = [];
   const detached = [];
+  const webMedia = [];
   const search = 'https://www.douyin.com/search/edit';
   app.setPath('downloads', directory);
   const window = new BrowserWindow({
@@ -322,6 +325,10 @@ async function verifyDownload(directory) {
     return new Response(`<!doctype html><meta charset="utf-8">${page}`, { headers: { 'content-type': 'text/html' } });
   });
   session.defaultSession.protocol.handle('https', request => {
+    if (request.url.startsWith('https://cdn.example.org/')) {
+      webMedia.push(request.url);
+      return new Response(fs.readFileSync(sample), { headers: { 'content-type': 'video/mp4' } });
+    }
     if (request.url === 'https://model.invalid/v1/chat/completions') {
       model.calls++;
       const topics = [{ title: '海边逆光怎么拍出层次？', angle: '在同一机位比较两种曝光。', hook: '别急着按快门。', sources: [1, 2] }];
@@ -461,7 +468,7 @@ async function verifyDownload(directory) {
       assert.deepEqual(detached, []);
     }
     platform.protocol.unhandle('https');
-    await verifySearch(registry, view, window, evaluate, activate, sample, model);
+    await verifySearch(registry, view, window, evaluate, activate, sample, model, webMedia);
     assert.deepEqual(detached, []);
   } catch (error) {
     console.error(view.state(), inspected, await evaluate('document.title + document.body.innerText'));
@@ -480,7 +487,107 @@ async function verifyDownload(directory) {
   }
 }
 
-async function verifySearch(registry, view, window, evaluate, activate, sample, model) {
+async function verifyCustomPage(registry, view, window, evaluate, activate, webMedia) {
+  const home = 'https://library.example.org/gallery';
+  await activate('全部平台');
+  await activate('添加 / 管理平台');
+  await until(() => evaluate("!!document.querySelector('.video-platform-form')"), '打开添加平台窗口');
+  await evaluate(`(() => {
+    const fields = document.querySelectorAll('.video-platform-form input');
+    ['视频书架', '${home}'].forEach((value, index) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(fields[index], value);
+      fields[index].dispatchEvent(new Event('input', { bubbles:true }));
+    });
+  })()`);
+  await activate('添加平台');
+  await until(() => registry.list().some(config => config.home === home), '添加通用网页');
+  const config = registry.list().find(config => config.home === home);
+  const partition = session.fromPartition(config.partition);
+  const confirmations = [];
+  const original = view.confirmMediaHost;
+  view.confirmMediaHost = async (platform, host) => { confirmations.push([platform,host]); return true; };
+  partition.protocol.handle('https', request => {
+    if (request.url !== home) return new Response(null, { status: 404 });
+    return new Response(`<!doctype html><meta charset="utf-8"><title>视频书架</title>
+      <style>body {margin:0;display:flex;flex-wrap:wrap} article {width:310px} video{display:block;background:#22334a}
+        a {display:block;width:180px;height:180px} img{width:180px;height:130px}</style>
+      <article id="first"><video width="300" height="180" preload="none" src="https://cdn.example.org/one.mp4?temp=first"></video>
+        <h2>第一条</h2><p>第一个视频的介绍</p></article>
+      <article><video width="105" height="65" preload="none" src="https://cdn.example.org/two.mp4?temp=second"></video>
+        <h2>第二条</h2><p>第二个视频的介绍</p></article>
+      <article><a href="/episodes/3"><img alt="第三条"><span class="duration">01:30</span></a></article>
+      <article><a href="/news"><img alt="普通文章"></a></article>
+      <article><a href="/video/4" title="第四条"><video preload="none" poster="/cover.jpg"></video></a></article>
+      <article><video preload="none" src="/preview.mp4" data-src="/5.mp4"></video></article>
+      <article><video preload="none" src="/preview.mp4" data-src="/6.mp4"></video></article>`, { headers: { 'content-type': 'text/html' } });
+  });
+  try {
+    await until(() => evaluate(`!!document.querySelector('.publisher-toolbar option[value="${config.id}"]')`), '自定义平台已加入列表');
+    await evaluate(`(() => {
+      const select = document.querySelector('.collector-panel .publisher-toolbar select');
+      select.value = '${config.id}';
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+    })()`);
+    await until(() => view.state().url === home && !view.state().loading && view.state().visible, '加载自定义网页');
+    if (await evaluate("Array.from(document.querySelectorAll('.collector-panel button')).some(b => b.textContent === '选择视频')")) {
+      await activate('选择视频');
+    }
+    const contents = window.contentView.children[0].webContents;
+    const page = code => contents.executeJavaScript(code);
+    const cards = await contents.executeJavaScriptInIsolatedWorld(1024, [{
+      code: `window.readVideoSearchPage(${JSON.stringify({ platform: config.id, hosts: config.hosts, custom: true })}).cards`
+    }]);
+    assert.deepEqual(cards.map(card => card.url), [home, 'https://library.example.org/episodes/3', 'https://library.example.org/video/4']);
+    contents.debugger.attach();
+    const click = async (x, y) => {
+      await page('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await contents.debugger.sendCommand('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+      }
+    };
+    await until(() => page('document.elementFromPoint(32,22)?.parentElement === document.documentElement'), '通用锚定按钮');
+    await click(32, 22);
+    await until(() => evaluate("document.body.innerText.includes('核对已选 1')"), '通用自动选片');
+    await click(40, (await page('document.documentElement.clientHeight')) - 24);
+    const [left, top] = await page("(() => { const r=document.querySelectorAll('video')[1].getBoundingClientRect();return [r.x+30,r.y+30] })()");
+    await click(left, top);
+    await until(() => evaluate("document.body.innerText.includes('核对已选 2')"), '手动选中第二个播放器');
+    await until(() => page(`document.elementFromPoint(${left},${top})?.parentElement === document.documentElement`), '手动选择后显示已锚定');
+    assert.deepEqual(webMedia, []);
+    await page("document.body.append(document.querySelector('#first'))");
+    await activate('下载视频和文案');
+    await until(() => evaluate("document.querySelector('.collector-list')?.innerText.includes('第一个视频的介绍')"), '批量保存通用网页');
+    const items = (await evaluate('window.sydney.listVideoCollection()')).filter(item => item.platform === config.id);
+    assert.deepEqual(items.map(item => item.title), ['第二条', '第一条']);
+    assert.notEqual(items[0].id, items[1].id);
+    assert.ok(items.every(item => item.status === 'collected' && fs.existsSync(item.videoPath)));
+    assert.equal(fs.readFileSync(items[0].copyPath, 'utf8'), '第二个视频的介绍\n');
+    assert.ok(!JSON.stringify(items).includes('temp='));
+    assert.deepEqual(webMedia, ['https://cdn.example.org/one.mp4?temp=first', 'https://cdn.example.org/two.mp4?temp=second']);
+    assert.deepEqual(confirmations, [[config.id, 'cdn.example.org']]);
+    assert.ok(!registry.get(config.id).hosts.includes('cdn.example.org'));
+    assert.deepEqual(registry.get(config.id).mediaHosts, ['cdn.example.org']);
+    await activate('全部平台');
+    await activate('添加 / 管理平台');
+    await until(() => evaluate("!!document.querySelector('.video-platform-form select')"), '编辑平台');
+    await evaluate(`(() => {
+      const select = document.querySelector('.video-platform-form select');
+      select.value = '${config.id}';
+      select.dispatchEvent(new Event('change', { bubbles:true }));
+    })()`);
+    const revoke = 'document.querySelector(\'[aria-label="移除媒体域名 cdn.example.org"]\')';
+    await until(() => evaluate('!!' + revoke), '显示已授权媒体域名');
+    await evaluate(revoke + '.scrollIntoView({block:"center"})');
+    await evaluate(revoke + '.click()');
+    await activate('保存修改');
+    await until(() => !registry.get(config.id).mediaHosts.length, '撤销媒体域名');
+  } finally {
+    view.confirmMediaHost = original;
+    partition.protocol.unhandle('https');
+  }
+}
+
+async function verifySearch(registry, view, window, evaluate, activate, sample, model, webMedia) {
   const pages = {
     douyin: `<article data-e2e="search-card-item" data-aweme-id="7461234567890123490">
       <h3>夏日海边取景技巧</h3><div class="author">海风</div>
@@ -643,6 +750,7 @@ async function verifySearch(registry, view, window, evaluate, activate, sample, 
     await evaluate(`document.querySelector('.collector-topics summary').click()`);
     await evaluate(`document.querySelector('.collector-topics details button').click()`);
     await until(() => view.state().visible && view.state().url.endsWith('/video/7461234567890123490'), '从选题打开对应的参考作品');
+    if (fs.existsSync(sample)) await verifyCustomPage(registry, view, window, evaluate, activate, webMedia);
   } finally {
     for (const partition of partitions) partition.protocol.unhandle('https');
   }

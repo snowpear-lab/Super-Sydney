@@ -36,3 +36,8 @@ export function workKey(platform: string, value: string, requireId = false): str
   url.searchParams.sort();
   return url.href;
 }
+
+export function selectionKey(platform: string, url: string, playerKey?: string): string {
+  const page = workKey(platform, url);
+  return playerKey ? JSON.stringify([page, playerKey]) : page;
+}

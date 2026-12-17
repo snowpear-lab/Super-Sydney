@@ -349,6 +349,7 @@ export type VideoPlatformConfigView = {
   creator: string;
   upload: string;
   hosts: string[];
+  mediaHosts?: string[];
   builtin: boolean;
 };
 export type VideoPlatformConfigInput = {
@@ -358,8 +359,10 @@ export type VideoPlatformConfigInput = {
   creator?: string;
   upload?: string;
   hosts?: string[];
+  mediaHosts?: string[];
 };
 export type VideoCollectionAnchor = {
+  playerKey?: string;
   id: string;
   platform: VideoPlatformId;
   platformLabel: string;
@@ -401,6 +404,7 @@ export type VideoTopicSummary = {
   sourceIds: string[];
 };
 export type VideoPickerState = {
+  custom?: boolean;
   platform: string;
   hosts: string[];
   selected: string[];

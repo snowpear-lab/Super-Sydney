@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { Readable } from 'node:stream';
 import { isPlatformUrl } from './video-work-url.ts';
+import { isMediaHost } from './video-platforms.ts';
 import type { PlayerMedia } from './video-collection-dom.ts';
 
 export type MediaFetch = (url: string, options: RequestInit) => Promise<Response>;
@@ -13,14 +14,21 @@ const MAX_SEGMENTS = 2048;
 export class RestrictedPlayback extends Error {}
 export class UnreadableBlob extends Error {}
 
-export function isPlaybackUrl(hosts: string[], value: string): boolean {
-  if (value.length > 8192 || !isPlatformUrl({ hosts }, value)) return false;
+export type ApproveMedia = (host: string) => Promise<boolean>;
+
+export function isPlaybackUrl(hosts: string[], value: string, approve?: ApproveMedia): boolean {
+  if (value.length > 8192 || !URL.canParse(value)) return false;
   const url = new URL(value);
+  if (!isPlatformUrl({ hosts }, value) && !(approve && url.protocol === 'https:' && !url.port &&
+      !url.username && !url.password && isMediaHost(url.hostname))) return false;
   return !/\/(?:download|download_video|video_download)(?:[/.]|$)|\.mpd$/i.test(url.pathname) &&
     !url.searchParams.has('download');
 }
 
-export async function fetchPlayback(fetchMedia: MediaFetch, url: string, signal: AbortSignal): Promise<Response> {
+export async function fetchPlayback(fetchMedia: MediaFetch, url: string, signal: AbortSignal, approve?: ApproveMedia): Promise<Response> {
+  if (approve && !url.startsWith('blob:') && !await approve(new URL(url).hostname)) {
+    throw new RestrictedPlayback('未允许此媒体域名，已停止下载');
+  }
   const response = await fetchMedia(url, { signal, credentials: 'omit', redirect: 'error' });
   const range = response.headers.get('content-range')?.match(/^bytes 0-(\d+)\/(\d+)$/i);
   const fullRange = range && Number(range[1]) + 1 === Number(range[2]);
@@ -55,7 +63,7 @@ export async function* mediaChunks(response: Response, limit: number, message: s
   if (!size || (length && length !== size)) throw new Error('媒体文件或播放清单不完整');
 }
 
-async function readPlaylist(response: Response, base: string, hosts: string[]) {
+async function readPlaylist(response: Response, base: string, hosts: string[], approve?: ApproveMedia) {
   const parts: Buffer[] = [];
   for await (const chunk of mediaChunks(response, MAX_PLAYLIST_BYTES, '播放清单过大')) parts.push(chunk);
   const lines = Buffer.concat(parts).toString('utf8').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
@@ -63,7 +71,7 @@ async function readPlaylist(response: Response, base: string, hosts: string[]) {
   const xMedia = base.match(/^https:\/\/video\.twimg\.com\/(?:ext_tw_video|amplify_video)\/\d+\//)?.[0];
   const resolve = (value: string) => {
     const url = new URL(value, base).href;
-    if (!isPlaybackUrl(hosts, url)) throw new Error('播放清单含未允许的媒体地址');
+    if (!isPlaybackUrl(hosts, url, approve)) throw new Error('播放清单含未允许的媒体地址');
     if (xMedia && !url.startsWith(xMedia)) throw new RestrictedPlayback('播放清单包含其他作品的媒体');
     return url;
   };
@@ -105,7 +113,7 @@ async function readPlaylist(response: Response, base: string, hosts: string[]) {
         const resolution = variant.match(/\bRESOLUTION=(\d+)x(\d+)/);
         if (!variant.includes('AUDIO=')) {
           variants.push({ url: resolve(line), bandwidth });
-        } else if (audio && resolution && xMedia) {
+        } else if (audio && resolution && (xMedia || approve)) {
           variants.push({ url: resolve(line), bandwidth, audio: resolve(audio), width: Number(resolution[1]), height: Number(resolution[2]) });
         }
         variant = '';
@@ -127,11 +135,11 @@ async function readPlaylist(response: Response, base: string, hosts: string[]) {
 
 export async function saveHlsPlayback(
   response: Response, url: string, hosts: string[], target: string, fetchMedia: MediaFetch, signal: AbortSignal,
-  remux: RemuxPlayback, progress?: (completed: number, total: number) => void
+  remux: RemuxPlayback, progress?: (completed: number, total: number) => void, approve?: ApproveMedia
 ): Promise<void> {
-  const master = await readPlaylist(response, url, hosts);
+  const master = await readPlaylist(response, url, hosts, approve);
   const track = async (source: string) => {
-    const list = await readPlaylist(await fetchPlayback(fetchMedia, source, signal), source, hosts);
+    const list = await readPlaylist(await fetchPlayback(fetchMedia, source, signal, approve), source, hosts, approve);
     if (list.variant) throw new Error('播放清单嵌套层数过多');
     return list;
   };
@@ -150,7 +158,7 @@ export async function saveHlsPlayback(
   progress?.(0, total);
   const stream = async function* ({ init, segments }: typeof master) {
     for (const part of init ? [init, ...segments] : segments) {
-      const result = await fetchPlayback(fetchMedia, part, signal);
+      const result = await fetchPlayback(fetchMedia, part, signal, approve);
       if (/text\/|json|mpegurl|xml/i.test(result.headers.get('content-type') || '')) {
         await result.body?.cancel();
         throw new Error('分片返回的内容不是视频');

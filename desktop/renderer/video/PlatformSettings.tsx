@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { VideoPlatformConfigInput, VideoPlatformConfigView } from '../../shared';
 import { ConfirmButton, Modal, readableError } from '../ui';
 
@@ -18,14 +18,19 @@ export function PlatformSettings({ platforms, onChange, onClose }: {
   const [domains, setDomains] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [media, setMedia] = useState<VideoPlatformConfigView[]>([]);
+  useEffect(() => {
+    void window.sydney.listVideoPlatforms().then(setMedia).catch(reason => setError(readableError(reason)));
+  }, []);
   const select = (id: string) => {
     const selected = platforms.find(item => item.id === id && !item.builtin);
-    setForm(selected ?? empty);
+    setForm(selected ? { ...selected, mediaHosts: undefined } : empty);
     const urls = [selected?.home, selected?.creator, selected?.upload];
     const inferred = urls.flatMap(url => url ? [new URL(url).hostname] : []);
     setDomains(selected?.hosts.filter(host => !inferred.includes(host)).join(', ') ?? '');
     setError('');
   };
+  const mediaHosts = form.mediaHosts ?? media.find(item => item.id === form.id)?.mediaHosts ?? [];
   const apply = async (remove = false) => {
     setError('');
     setSaving(true);
@@ -61,7 +66,7 @@ export function PlatformSettings({ platforms, onChange, onClose }: {
       <label>平台首页
         <input className="input" type="url" required placeholder="https://www.example.com/" value={form.home}
           onChange={event => setForm({ ...form, home: event.target.value })} />
-        <small>采集时会在网页的搜索框中输入关键词，请填写带搜索框的首页。</small>
+        <small>可填写首页或视频页。使用关键词搜索时，页面需要有搜索框。</small>
       </label>
       <label>创作者中心（可选）
         <input className="input" type="url" placeholder="默认使用首页" value={form.creator ?? ''}
@@ -76,6 +81,12 @@ export function PlatformSettings({ platforms, onChange, onClose }: {
           onChange={event => setDomains(event.target.value)} />
         <small>仅填写信任的域名，地址中已有的域名自动加入。自定义平台需手动上传和填写草稿。</small>
       </label>
+      {mediaHosts.length > 0 && <div className="publisher-pack-actions" role="group" aria-label="已允许的媒体域名">
+        <span>仅允许下载</span>
+        {mediaHosts.map(host => <button key={host} type="button" className="button button-secondary button-small"
+          disabled={saving} aria-label={`移除媒体域名 ${host}`}
+          onClick={() => setForm({ ...form, mediaHosts: mediaHosts.filter(value => value !== host) })}>{host} ×</button>)}
+      </div>}
       {form.id && <p className="site-privacy">修改或移除该平台会关闭它的网页，请先在平台保存草稿。已采集的记录会保留。</p>}
       {error && <p className="site-error" role="alert">{error}</p>}
       <div className="publisher-pack-actions">
