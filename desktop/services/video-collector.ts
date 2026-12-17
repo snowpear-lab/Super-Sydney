@@ -7,6 +7,7 @@ import { writeFileAtomic } from './atomic-file.ts';
 import type { VideoPlatformRegistry } from './video-platforms.ts';
 import type { VideoSearchPage } from './video-picker-dom.ts';
 import { workKey } from './video-work-url.ts';
+import { isXPage, xDetailScripts, xPostUrl } from './x-video.ts';
 import { hasXhsWatermark } from './xhs-video-watermark.ts';
 import {
   fetchPlayback, isPlaybackUrl, MAX_VIDEO_BYTES, mediaChunks, RestrictedPlayback, saveHlsPlayback, UnreadableBlob,
@@ -416,7 +417,8 @@ export class VideoCollector {
     };
     try {
       if (blocked.has(config.id)) throw new Error(blocked.get(config.id));
-      const { ready, script } = videoDetailScripts(config.id);
+      const post = xPostUrl(anchor.url);
+      const { ready, script } = post ? xDetailScripts(post) : videoDetailScripts(config.id);
       await this.browser.inspectCollection(config.id, anchor.url, ready, script, 8500,
         async (finalUrl, data, fetchMedia) => {
           if (data?.barrier) {
@@ -424,7 +426,12 @@ export class VideoCollector {
             blocked.set(config.id, reason);
             throw new Error(reason);
           }
-          if (!matchesSelectedWork(config, anchor.url, finalUrl)) throw new Error('详情页与所选作品不一致，请打开原作后重新锚定');
+          if (post) {
+            // A live timeline can contain several posts. Only accept the selected article on X.
+            if (!isXPage(finalUrl) || data.postUrl !== post) throw new Error('未找到所选 X 视频，请打开原帖并播放后重试');
+          } else if (!matchesSelectedWork(config, anchor.url, finalUrl)) {
+            throw new Error('详情页与所选作品不一致，请打开原作后重新锚定');
+          }
           const title = config.id === 'douyin' ? douyinTitleText(data.title) : cleanText(data.title, 180);
           item.title = title.slice(0, 180) || anchor.title;
           item.author = cleanText(data.author, 80) || anchor.author;
@@ -438,9 +445,9 @@ export class VideoCollector {
           const base = this.fileBase(item, replacement);
           const errors: string[] = [];
           if (!item.videoPath) {
-            let reason = cleanText(data.mediaError, 120) || '未找到可读取的播放源，可以打开原作核对后重试';
+            let reason = cleanText(data.mediaError, 120) || (post ? '未读到该 X 视频的可用播放源，请打开原帖并播放后重试' : '未找到可读取的播放源，可以打开原作核对后重试');
             const playerHosts = PLAYER_CDNS.get(config.id);
-            const hosts = [...config.hosts, ...(playerHosts ?? []), ...(EXTRA_MEDIA_HOSTS.get(config.id) ?? [])];
+            const hosts = post ? ['video.twimg.com'] : [...config.hosts, ...(playerHosts ?? []), ...(EXTRA_MEDIA_HOSTS.get(config.id) ?? [])];
             const playerMedia = playerHosts ? data.playerMedia : undefined;
             for (const url of data.mediaError ? [] : mediaUrls(config.id, hosts, data.media, finalUrl)) {
               try {

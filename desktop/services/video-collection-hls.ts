@@ -60,13 +60,23 @@ async function readPlaylist(response: Response, base: string, hosts: string[]) {
   for await (const chunk of mediaChunks(response, MAX_PLAYLIST_BYTES, '播放清单过大')) parts.push(chunk);
   const lines = Buffer.concat(parts).toString('utf8').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   if (lines[0] !== '#EXTM3U') throw new Error('未识别到有效的点播清单');
+  const xMedia = base.match(/^https:\/\/video\.twimg\.com\/(?:ext_tw_video|amplify_video)\/\d+\//)?.[0];
   const resolve = (value: string) => {
     const url = new URL(value, base).href;
     if (!isPlaybackUrl(hosts, url)) throw new Error('播放清单含未允许的媒体地址');
+    if (xMedia && !url.startsWith(xMedia)) throw new RestrictedPlayback('播放清单包含其他作品的媒体');
     return url;
   };
-  const variants: { url: string; bandwidth: number }[] = [];
+  const variants: { url: string; bandwidth: number; audio?: string; width?: number; height?: number }[] = [];
+  const audioGroups = new Map<string, string>();
+  for (const line of lines) {
+    if (!line.startsWith('#EXT-X-MEDIA:') || !/[:,]TYPE=AUDIO(?:,|$)/.test(line)) continue;
+    const group = line.match(/\bGROUP-ID="([^"]+)"/)?.[1];
+    const uri = line.match(/\bURI="([^"]+)"/)?.[1];
+    if (group && uri && (!audioGroups.has(group) || line.includes('DEFAULT=YES'))) audioGroups.set(group, uri);
+  }
   const segments: string[] = [];
+  let seconds = 0;
   let init = '';
   let variant = '';
   let pending = false;
@@ -85,11 +95,18 @@ async function readPlaylist(response: Response, base: string, hosts: string[]) {
       init = resolve(uri);
     } else if (line.startsWith('#EXTINF:')) {
       if (pending) throw new Error('点播清单缺少分片地址');
+      seconds += Number(line.slice(8).split(',')[0]);
       pending = true;
     } else if (!line.startsWith('#')) {
       if (variant) {
-        if (!/\bAUDIO=/.test(variant)) {
-          variants.push({ url: resolve(line), bandwidth: Number(variant.match(/\bBANDWIDTH=(\d+)/)?.[1] || 0) });
+        const bandwidth = Number(variant.match(/[:,]BANDWIDTH=(\d+)/)?.[1] || 0);
+        const group = variant.match(/\bAUDIO="([^"]+)"/)?.[1];
+        const audio = group && audioGroups.get(group);
+        const resolution = variant.match(/\bRESOLUTION=(\d+)x(\d+)/);
+        if (!variant.includes('AUDIO=')) {
+          variants.push({ url: resolve(line), bandwidth });
+        } else if (audio && resolution && xMedia) {
+          variants.push({ url: resolve(line), bandwidth, audio: resolve(audio), width: Number(resolution[1]), height: Number(resolution[2]) });
         }
         variant = '';
       } else {
@@ -102,28 +119,36 @@ async function readPlaylist(response: Response, base: string, hosts: string[]) {
   if (pending || variant) throw new Error('播放清单不完整');
   if (lines.some(line => line.startsWith('#EXT-X-STREAM-INF:'))) {
     if (!variants.length || segments.length) throw new Error('暂不支持音视频分离的点播清单');
-    return { variant: variants.sort((left, right) => right.bandwidth - left.bandwidth)[0].url, segments, init };
+    return { variant: variants.sort((left, right) => right.bandwidth - left.bandwidth)[0], segments, init, seconds };
   }
   if (!segments.length || !lines.includes('#EXT-X-ENDLIST')) throw new RestrictedPlayback('仅支持已结束的点播视频，无法采集直播');
-  return { variant: '', segments, init };
+  return { variant: undefined, segments, init, seconds };
 }
 
 export async function saveHlsPlayback(
   response: Response, url: string, hosts: string[], target: string, fetchMedia: MediaFetch, signal: AbortSignal,
   remux: RemuxPlayback, progress?: (completed: number, total: number) => void
 ): Promise<void> {
-  let playlist = await readPlaylist(response, url, hosts);
-  if (playlist.variant) {
-    const variant = playlist.variant;
-    playlist = await readPlaylist(await fetchPlayback(fetchMedia, variant, signal), variant, hosts);
-    if (playlist.variant) throw new Error('播放清单嵌套层数过多');
+  const master = await readPlaylist(response, url, hosts);
+  const track = async (source: string) => {
+    const list = await readPlaylist(await fetchPlayback(fetchMedia, source, signal), source, hosts);
+    if (list.variant) throw new Error('播放清单嵌套层数过多');
+    return list;
+  };
+  const variant = master.variant;
+  const video = variant ? await track(variant.url) : master;
+  const audio = variant?.audio ? await track(variant.audio) : undefined;
+  if (audio && (!video.init || !audio.init || !variant?.width || !variant.height ||
+      !(video.seconds > 0 && audio.seconds > 0 && Math.abs(video.seconds - audio.seconds) <= 1))) {
+    throw new Error('未能确认点播音视频轨道的格式或时长');
   }
-  const { init, segments } = playlist;
   const input = `${target}.stream`;
-  const stream = async function* () {
-    let size = 0;
-    let completed = 0;
-    progress?.(completed, segments.length);
+  const second = `${target}.audio`;
+  let size = 0;
+  let completed = 0;
+  const total = video.segments.length + (audio?.segments.length ?? 0);
+  progress?.(0, total);
+  const stream = async function* ({ init, segments }: typeof master) {
     for (const part of init ? [init, ...segments] : segments) {
       const result = await fetchPlayback(fetchMedia, part, signal);
       if (/text\/|json|mpegurl|xml/i.test(result.headers.get('content-type') || '')) {
@@ -134,13 +159,17 @@ export async function saveHlsPlayback(
         size += chunk.length;
         yield chunk;
       }
-      if (part !== init) progress?.(++completed, segments.length);
+      if (part !== init) progress?.(++completed, total);
     }
   };
   try {
-    await fs.promises.writeFile(input, stream(), { signal });
-    await remux(input, init ? 'mov' : 'mpegts', target);
+    await fs.promises.writeFile(input, stream(video), { signal });
+    if (audio && variant?.width && variant.height) {
+      await fs.promises.writeFile(second, stream(audio), { signal });
+      await remux(input, 'mov', target, { second, width: variant.width, height: variant.height, seconds: video.seconds });
+    } else await remux(input, video.init ? 'mov' : 'mpegts', target);
   } finally {
     await fs.promises.rm(input, { force: true });
+    if (audio) await fs.promises.rm(second, { force: true });
   }
 }

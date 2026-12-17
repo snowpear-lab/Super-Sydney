@@ -457,6 +457,7 @@ async function verifyDownload(directory) {
       await returnToWeb();
       await until(() => view.state().visible, '返回采集网页');
       await verifyXhs(registry, view, window, evaluate, sample);
+      await verifyX(registry, view, window, evaluate, sample);
       assert.deepEqual(detached, []);
     }
     platform.protocol.unhandle('https');
@@ -628,18 +629,134 @@ async function verifySearch(registry, view, window, evaluate, activate, sample, 
       select.dispatchEvent(new Event('change', { bubbles: true }));
     })()`);
     await until(() => window.contentView.children.length === 0, '返回搜索结果时摘除平台网页');
-    assert.equal(await evaluate('document.querySelectorAll(\'.collector-table tbody tr\').length'), 4);
+    assert.equal(await evaluate("document.querySelector('.collector-filters input[max]').value"), '2');
+    assert.equal((await table()).length, 2);
+    assert.equal(await evaluate("document.querySelector('.collector-filters input[min=\"0\"]').value"), '51');
+    await input('.collector-filters input[min="0"]', '');
+    await input('.collector-filters input[max]', '20');
+    assert.equal((await table()).length, 4);
     await evaluate(`document.querySelector('.collector-table tbody .button').click()`);
     await until(() => view.state().visible && view.state().url.endsWith('/video/7461234567890123490'), '从搜索结果查看原作');
-    await until(() => evaluate(`!!${button('返回搜索结果')} && !${button('返回搜索结果')}.disabled`), '显示返回搜索结果按钮');
-    await evaluate(`${button('返回搜索结果')}.click()`);
+    await activate('返回搜索结果');
     await until(() => window.contentView.children.length === 0, '点击返回搜索结果后摘除平台网页');
-    assert.equal(await evaluate('document.querySelectorAll(\'.collector-table tbody tr\').length'), 4);
+    assert.equal((await table()).length, 4);
     await evaluate(`document.querySelector('.collector-topics summary').click()`);
     await evaluate(`document.querySelector('.collector-topics details button').click()`);
     await until(() => view.state().visible && view.state().url.endsWith('/video/7461234567890123490'), '从选题打开对应的参考作品');
   } finally {
     for (const partition of partitions) partition.protocol.unhandle('https');
+  }
+}
+
+async function verifyX(registry, view, window, evaluate, sample) {
+  const config = registry.save({ label: '自定义网页', home: 'https://x.com/home' });
+  const partition = session.fromPartition(registry.get(config.id).partition);
+  const media = 'https://video.twimg.com/ext_tw_video/52/pu/vid/640x360/clip.mp4';
+  const base = 'https://video.twimg.com/ext_tw_video/53/pu/pl/';
+  const master = `${base}main.m3u8?tag=1`;
+  const other = master.replace('/53/', '/54/');
+  const files = new Map([[master, '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="stereo",URI="sound.m3u8"\n' +
+    '#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=160x120,AUDIO="stereo"\npicture.m3u8']]);
+  for (const track of ['picture', 'sound']) {
+    const bytes = fs.readFileSync(path.join(path.dirname(sample), track + '.mp4'));
+    const offset = bytes.indexOf('moof') - 4;
+    assert.ok(offset > 0);
+    files.set(`${base}${track}.m3u8`, `#EXTM3U\n#EXT-X-MAP:URI="${track}.init"\n#EXTINF:2,\n${track}.m4s\n#EXT-X-ENDLIST`);
+    files.set(`${base}${track}.init`, bytes.subarray(0, offset));
+    files.set(`${base}${track}.m4s`, bytes.subarray(offset));
+  }
+  const requests = [];
+  partition.protocol.handle('https', request => {
+    requests.push(request.url);
+    if (request.url === media) return new Response(fs.readFileSync(sample), {
+      headers: { 'content-type': 'video/mp4', 'access-control-allow-origin': 'https://x.com' }
+    });
+    if (files.has(request.url) || request.url === other) return new Response(files.get(request.url) || 'other', {
+      headers: { 'access-control-allow-origin': 'https://x.com', 'content-type': request.url.includes('.m3u8') ?
+        'application/vnd.apple.mpegurl' : 'application/octet-stream' }
+    });
+    if (request.url !== config.home) return new Response(null, { status: 404 });
+    return new Response(`<!doctype html><meta charset="utf-8">
+      <article data-testid="tweet">
+        <div data-testid="videoPlayer"><video width="400" height="250" preload="none" src="${media}"></video></div>
+        <a href="/writer">主页</a><a href="/writer/status/123?s=20"><time>今天</time></a>
+        <div data-testid="User-Name">作者</div><div data-testid="tweetText">动态正文</div>
+      </article>
+      <article data-testid="tweet"><a href="/other/status/124"><time>昨天</time></a>
+        <div role="link"><video width="400" height="200"></video></div></article>
+      <article data-testid="tweet"><a href="/other/status/125"><time>今天</time></a>纯文字</article>
+      <article data-testid="tweet"><a href="/other/status/126"><time>今天</time></a>
+        <div data-testid="videoComponent"><video></video><video></video></div></article>
+      <article data-testid="tweet"><div data-testid="tweetText"><a href="/other/status/127/video/1">其他视频</a></div>
+        <video></video></article>`,
+      { headers: { 'content-type': 'text/html' } });
+  });
+  try {
+    view.show(config.id);
+    await until(() => !view.state().loading && view.state().url === config.home, 'X 首页');
+    const contents = window.contentView.children[0].webContents;
+    const anchors = () => evaluate('window.sydney.setVideoPicker(true)');
+    await anchors();
+    const cards = await contents.executeJavaScriptInIsolatedWorld(1024, [{
+      code: `window.readVideoSearchPage(${JSON.stringify({ platform: config.id, hosts: config.hosts })}).cards`
+    }]);
+    assert.deepEqual(cards.map(row => row.url), ['https://x.com/writer/status/123']);
+    await until(() => contents.executeJavaScript('document.elementFromPoint(32,28)?.parentElement === document.documentElement'), 'X 锚定按钮');
+    contents.debugger.attach();
+    const click = async () => {
+      await contents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+      await until(() => contents.executeJavaScript('document.elementFromPoint(32,28)?.parentElement === document.documentElement'), 'X 锚定按钮已刷新');
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await contents.debugger.sendCommand('Input.dispatchMouseEvent', { type, x: 32, y: 28, button: 'left', clickCount: 1 });
+      }
+    };
+    await click();
+    await until(async () => (await anchors()).length === 1, '锚定 X 帖子');
+    await click();
+    await until(async () => !(await anchors()).length, '取消锚定 X 帖子');
+    await click();
+    await until(async () => (await anchors()).length === 1, '重新锚定 X 帖子');
+    const [anchor] = await anchors();
+    assert.equal(anchor.url, cards[0].url);
+    assert.equal(anchor.author, '作者');
+    assert.deepEqual(requests, [config.home]);
+    const [item] = await evaluate(`window.sydney.collectVideoSelection(['${anchor.id}'])`);
+    assert.equal(item.status, 'collected', item.error);
+    assert.deepEqual(requests, [config.home, media]);
+    assert.deepEqual(fs.readFileSync(item.videoPath), fs.readFileSync(sample));
+    assert.equal(fs.readFileSync(item.copyPath, 'utf8'), '动态正文\n');
+    await contents.executeJavaScript(`(async () => {
+      document.querySelector('time').parentElement.href = '/writer/status/456';
+      const video = document.querySelector('video');
+      video.poster = 'https://pbs.twimg.com/ext_tw_video_thumb/53/pu/img/poster.jpg';
+      video.src = URL.createObjectURL(new MediaSource());
+      await (await fetch('${other}')).text();
+      await (await fetch('${master}')).text();
+    })()`);
+    await until(() => contents.executeJavaScript("document.querySelector('video').currentSrc.startsWith('blob:')"), 'X 动态播放器');
+    await click();
+    await until(async () => (await anchors())[0]?.url.endsWith('/456'), 'X 复用卡片切换帖子');
+    const [split] = await anchors();
+    const [saved] = await evaluate(`window.sydney.collectVideoSelection(['${split.id}'])`);
+    assert.equal(saved.status, 'collected', saved.error);
+    verifySplitFile(saved.videoPath);
+    assert.equal(requests.filter(url => url === other).length, 1, '不下载其他帖子的视频');
+    assert.equal(requests.filter(url => url === master).length, 2);
+    await contents.executeJavaScript(`document.querySelector('time').parentElement.href = '/writer/status/789';
+      document.querySelector('video').setAttribute('controlslist','nodownload')`);
+    await click();
+    await until(async () => (await anchors())[0]?.url.endsWith('/789'), 'X 限制保存的帖子');
+    const [limited] = await anchors();
+    const before = requests.length;
+    const [blocked] = await evaluate(`window.sydney.collectVideoSelection(['${limited.id}'])`);
+    assert.equal(blocked.status, 'video-unavailable');
+    assert.match(blocked.error, /限制保存/);
+    assert.equal(requests.length, before);
+    await evaluate(`window.sydney.removeVideoAnchors(['${limited.id}'])`);
+  } finally {
+    partition.protocol.unhandle('https');
+    view.resetPlatform(config.id);
+    registry.remove(config.id);
   }
 }
 

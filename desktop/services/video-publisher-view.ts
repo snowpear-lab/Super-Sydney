@@ -21,6 +21,7 @@ import { isPlatformUrl, type VideoPublisherConfig, VideoPlatformRegistry } from 
 import { pageBarrier, videoSearchScript, type SearchAttempt } from './video-search';
 import { matchesSelectedWork, PLAYER_CDNS, videoDetailScripts, type CollectionPage } from './video-collection-dom';
 import { workKey } from './video-work-url';
+import { isXPage, xPostUrl } from './x-video';
 import type { MediaFetch } from './video-collection-hls';
 import { pageMediaFetch } from './video-collection-page';
 import { bindPickerNavigation } from './video-picker-navigation';
@@ -672,18 +673,19 @@ export class VideoPublisherView {
 
   async inspectCollection(platform: string, url: string, ready: string, script: string, timeout: number,
     consume: (finalUrl: string, data: CollectionPage, fetchMedia: MediaFetch) => Promise<void>, fresh = false): Promise<void> {
+    const post = xPostUrl(url);
     const read = (finalUrl: string, data: CollectionPage, contents: WebContents) => {
       const fetchFromPage = pageMediaFetch(contents, finalUrl);
-      return consume(finalUrl, data, (media, options) => PLAYER_CDNS.has(platform) || media.startsWith('blob:')
+      return consume(finalUrl, data, (media, options) => post || PLAYER_CDNS.has(platform) || media.startsWith('blob:')
         ? fetchFromPage(media, options) : net.fetch(media, options));
     };
-    const live = platform === 'douyin' || platform === 'xiaohongshu' ? this.liveContents(platform) : null;
+    const live = post || platform === 'douyin' || platform === 'xiaohongshu' ? this.liveContents(platform) : null;
     const page = live?.getURL();
-    if (live && page && matchesSelectedWork(this.config(platform), url, page)) {
+    if (live && page && (post ? isXPage(page) : matchesSelectedWork(this.config(platform), url, page))) {
       const data: CollectionPage | null = await live.executeJavaScriptInIsolatedWorld(1025, [{ code: script }]).catch(() => null);
       const hasSource = data?.media?.some(source => source.startsWith('https:')) || (platform === 'xiaohongshu' && data?.playerMedia);
       if (data && !live.isDestroyed() && live.getURL() === page &&
-          (data.barrier || data.mediaError || (!fresh && !data.playerPending && hasSource))) {
+          (data.barrier || data.mediaError || ((!fresh || post) && !data.playerPending && hasSource))) {
         return read(page, data, live);
       }
     }

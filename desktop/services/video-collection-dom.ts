@@ -12,6 +12,7 @@ export const PLAYER_CDNS = new Map([
 ]);
 
 export type CollectionPage = {
+  postUrl?: string;
   barrier?: string;
   noteType?: 'image' | 'video';
   mediaError?: string;

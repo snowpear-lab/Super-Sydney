@@ -4,6 +4,7 @@ import type { CollectionPage } from './video-collection-dom.ts';
 import { pageBarrier } from './video-search.ts';
 import { readVideoSearchStats } from './video-search-stats.ts';
 import { douyinVideoId, isPlatformUrl, workKey } from './video-work-url.ts';
+import { isXPage, xPostUrl, xVideoPosts } from './x-video.ts';
 
 type VideoPick = PickCard & { surface: HTMLElement; checkNote?: boolean };
 type PickCard = Partial<VideoCollectionAnchor> & { url: string; title: string };
@@ -77,6 +78,12 @@ function findPicks(state: SearchPlatform, roots: ParentNode[], searching = false
   };
   const activeId = state.platform === 'douyin' && douyinVideoId(location.href);
   for (const root of roots) {
+    if (isXPage(location.href)) {
+      for (const post of xVideoPosts(root, xPostUrl)) {
+        if (available(post.surface)) add(post);
+      }
+      continue;
+    }
     if (state.platform === 'douyin' && (activeId || /^\/search(?:\/|$)/.test(location.pathname))) {
       if (activeId || root.querySelector(`:is(${modal}) video`)) {
         if (searching) continue;
@@ -219,7 +226,7 @@ function cardData(pick: VideoPick): PickCard {
   const { surface, url, title } = pick;
   return {
     url, title,
-    description: text(surface, '.desc, .description, [class*="video-desc"], [data-e2e="video-desc"], p', 400),
+    description: pick.description?.slice(0, 400) || text(surface, '.desc, .description, [class*="video-desc"], [data-e2e="video-desc"], p', 400),
     author: pick.author || text(surface, '.author, .up-name, .username, .user-name, .bili-video-card__info--author, [data-e2e="video-author-name"], [class*="author-name"]', 80),
     metrics: text(surface, '.like-wrapper, [class*="stat"], [class*="play-count"], [data-e2e="video-like-count"], [class*="like-count"]', 120) || pick.metrics
   };
@@ -381,7 +388,7 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
   const observe = (root: ParentNode) => {
     observer.observe(root, {
       subtree: true, childList: true, attributes: true,
-      attributeFilter: [...douyinCardAttributes, 'hidden', 'aria-hidden', 'class', 'inert', 'data-note-type', 'data-type', 'aria-label']
+      attributeFilter: [...douyinCardAttributes, 'hidden', 'aria-hidden', 'class', 'inert', 'data-note-type', 'data-type', 'aria-label', 'href', 'data-testid']
     });
     root.addEventListener('scroll', schedule, true);
     root.addEventListener('load', schedule, true);
@@ -411,7 +418,8 @@ export function mountVideoPicker(toggle: (card: PickCard) => void, resolve: (req
     }
     hint.hidden = !pending && !checking && !notice && picks.size > 0 && state.remaining > 0;
     hint.textContent = blocked || (pending || checking ? '正在识别这条视频…' : notice) ||
-      (state.remaining === 0 ? '已选满 60 条，请取消部分选择或先下载' : state.platform === 'xiaohongshu'
+      (state.remaining === 0 ? '已选满 60 条，请取消部分选择或先下载' : isXPage(location.href)
+        ? '请打开含单个视频的 X 帖子，播放后在视频左上角点「＋ 锚定」' : state.platform === 'xiaohongshu'
         ? '未找到可选视频，请在「筛选」中选择「视频」或打开视频笔记' : '未找到视频卡片，请滚动查看结果或打开视频详情');
     for (const [key, pick] of picks) {
       const { surface, url, title } = pick;

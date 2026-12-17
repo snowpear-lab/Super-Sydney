@@ -810,6 +810,28 @@ test('拒绝直播、加密清单和未授权域名，分片失败不会留下�
   }
 });
 
+test('X 分轨清单拒绝其他作品、站外音轨和时长不一致的音轨，失败不留下文件', async context => {
+  const { directory } = environment(context);
+  const root = 'https://video.twimg.com/amplify_video/42/pl/';
+  for (const [audio, expected] of [
+    ['../../99/pl/audio.m3u8', /其他作品/],
+    ['https://unrelated.example/audio.m3u8', /未允许/],
+    ['audio.m3u8', /时长/]
+  ] as const) {
+    const playlist = `#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="${audio}"\n` +
+      '#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=160x120,AUDIO="a"\nvideo.m3u8';
+    const calls: string[] = [];
+    await assert.rejects(saveCollectionVideo(root + 'master.m3u8', path.join(directory, 'clip'), async url => {
+      calls.push(url);
+      const seconds = url.endsWith('/audio.m3u8') ? 10 : 2;
+      return new Response(url.endsWith('/master.m3u8') ? playlist :
+        `#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:${seconds},\nchunk.m4s\n#EXT-X-ENDLIST`);
+    }, { hosts: ['video.twimg.com'], remux: async () => assert.fail('不应合并不匹配的音轨') }), expected);
+    assert.deepEqual(calls, (audio === 'audio.m3u8' ? ['master', 'video', 'audio'] : ['master']).map(name => root + name + '.m3u8'));
+    assert.deepEqual(fs.readdirSync(directory), []);
+  }
+});
+
 test('普通 Blob 可直接读取时只保存原视频，不请求播放器的其他资源', async context => {
   const { directory } = environment(context);
   const blob = 'blob:https://www.douyin.com/test';
