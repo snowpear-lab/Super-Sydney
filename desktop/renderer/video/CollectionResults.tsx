@@ -24,13 +24,16 @@ export function CollectionResults({ results, keyword, platforms, busy, checked, 
   const [metric, setMetric] = useState<VideoSearchMetric>('heat');
   const [minimum, setMinimum] = useState('');
   const [limit, setLimit] = useState('20');
+  const [balanced, setBalanced] = useState(true);
+  const multiple = results.filter(result => result.rows.length).length > 1;
   const rows = useMemo(() => results.flatMap(result => result.rows), [results]);
   const validLimit = Number.isInteger(Number(limit)) && Number(limit) >= 1 && Number(limit) <= 60;
   const validMinimum = Number.isSafeInteger(Number(minimum)) && Number(minimum) >= 0;
   const visible = useMemo(() => validLimit && validMinimum
-    ? filterVideoResults(rows, metric, minimum === '' ? null : Number(minimum), Number(limit)) : [],
-    [rows, metric, minimum, limit, validLimit, validMinimum]);
+    ? filterVideoResults(rows, metric, minimum === '' ? null : Number(minimum), Number(limit), multiple && balanced) : [],
+    [rows, metric, minimum, limit, validLimit, validMinimum, multiple, balanced]);
   const selected = visible.map(row => row.id).filter(id => checked.includes(id));
+  const hiddenChecked = checked.filter(id => !selected.includes(id));
   const saved = new Set(history.filter(item => item.status === 'collected').map(item => item.id));
   const disabled = Boolean(busy);
   const selectMetric = (value: VideoSearchMetric) => {
@@ -50,11 +53,16 @@ export function CollectionResults({ results, keyword, platforms, busy, checked, 
         <input type="number" min={0} className="input" placeholder="不限" value={minimum} disabled={disabled}
           aria-invalid={!validMinimum} onChange={event => setMinimum(event.target.value)} />
       </label>
-      <label>显示前
+      <label>{multiple && balanced ? '最多显示' : '显示前'}
         <input type="number" min={1} max={60} className="input" aria-label="筛选条数" value={limit} disabled={disabled}
           aria-invalid={!validLimit} onChange={event => setLimit(event.target.value)} />条
       </label>
+      {multiple && <label title="各平台轮流选取排名靠前的作品，取消勾选可查看全平台总排名">
+        <input type="checkbox" checked={balanced} disabled={disabled} onChange={event => setBalanced(event.target.checked)} />
+        各平台均衡显示
+      </label>}
       <span className="flow-spacer" />
+      {hiddenChecked.length > 0 && <span>另有 {hiddenChecked.length} 条已勾选，当前未显示，不参与本次采集</span>}
       <button type="button" className="button button-primary" disabled={disabled || !selected.length}
         title="下载勾选作品的视频和文案，请只选择有权保存的作品" onClick={() => collect(selected)}>
         {busy === 'collect' ? '正在采集…' : `批量采集（${selected.length}）`}
@@ -82,7 +90,7 @@ export function CollectionResults({ results, keyword, platforms, busy, checked, 
           <thead><tr>
             <th><input type="checkbox" aria-label="全选当前结果" disabled={disabled} checked={selected.length === visible.length}
               ref={node => { if (node) node.indeterminate = selected.length > 0 && selected.length < visible.length; }}
-              onChange={event => setChecked(event.target.checked ? visible.map(row => row.id) : [])} /></th>
+              onChange={event => setChecked(event.target.checked ? [...hiddenChecked, ...visible.map(row => row.id)] : hiddenChecked)} /></th>
             <th>作品 / 作者</th>
             {keys.map(key => <th key={key} aria-sort={metric === key ? 'descending' : 'none'}>
               <button type="button" disabled={disabled} onClick={() => selectMetric(key)}>{metrics[key]}{metric === key && ' ↓'}</button>
@@ -93,7 +101,7 @@ export function CollectionResults({ results, keyword, platforms, busy, checked, 
             const picked = selected.includes(row.id);
             return <tr key={row.id} className={picked ? 'is-picked' : ''}>
               <td><input type="checkbox" id={`result-${row.id}`} checked={picked} disabled={disabled} aria-label={`选择 ${row.title}`}
-                onChange={() => setChecked(picked ? selected.filter(id => id !== row.id) : [...selected, row.id])} /></td>
+                onChange={() => setChecked(picked ? checked.filter(id => id !== row.id) : [...checked, row.id])} /></td>
               <td><label htmlFor={`result-${row.id}`} title={row.title}>{row.title}</label>
                 <small>{[row.platformLabel, row.author, saved.has(row.id) && '已采集'].filter(Boolean).join(' · ')}</small></td>
               {keys.map(key => <td key={key} className={metric === key ? 'is-sorted' : ''}>

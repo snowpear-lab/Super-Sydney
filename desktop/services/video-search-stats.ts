@@ -53,8 +53,19 @@ export function readVideoSearchStats(surface: HTMLElement, visible: (element: El
   };
 }
 
-export function filterVideoResults(rows: VideoSearchRow[], metric: VideoSearchMetric, minimum: number | null, limit: number) {
-  return rows.filter(({ stats }) => minimum === null || (stats[metric] !== null && stats[metric] >= minimum))
-    .sort((left, right) => (right.stats[metric] ?? -1) - (left.stats[metric] ?? -1))
-    .slice(0, limit);
+export function filterVideoResults(rows: VideoSearchRow[], metric: VideoSearchMetric, minimum: number | null, limit: number, balanced = false) {
+  const ranked = rows.filter(({ stats }) => minimum === null || (stats[metric] !== null && stats[metric] >= minimum))
+    .sort((left, right) => (right.stats[metric] ?? -1) - (left.stats[metric] ?? -1));
+  if (!balanced || ranked.length <= limit) return ranked.slice(0, limit);
+
+  // 播放量与互动量量级不同。先取各平台第 1 名，再取第 2 名，入选作品仍按指标降序展示。
+  const counts = new Map<string, number>();
+  const rounds: VideoSearchRow[][] = [];
+  for (const row of ranked) {
+    const rank = counts.get(row.platform) ?? 0;
+    (rounds[rank] ??= []).push(row);
+    counts.set(row.platform, rank + 1);
+  }
+  const selected = new Set(rounds.flat().slice(0, limit));
+  return ranked.filter(row => selected.has(row));
 }

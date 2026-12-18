@@ -9,7 +9,7 @@ import { VideoCollector, saveCollectionVideo } from '../services/video-collector
 import { videoDetailScripts, matchesSelectedWork, videoAnchor, type CollectionPage } from '../services/video-collection-dom.ts';
 import { pageMediaFetch } from '../services/video-collection-page.ts';
 import { RestrictedPlayback, UnreadableBlob } from '../services/video-collection-hls.ts';
-import { videoSearchScript } from '../services/video-search.ts';
+import { isVideoSearchPage, videoSearchScript } from '../services/video-search.ts';
 import { filterVideoResults } from '../services/video-search-stats.ts';
 import type { VideoSearchPage } from '../services/video-picker-dom.ts';
 
@@ -590,6 +590,44 @@ test('搜索列表跨平台去重，按指标降序取前 N 条，未知值不�
   assert.deepEqual(filterVideoResults(rows, 'favorites', 0, 10).map(row => row.title), ['乙', '丙']);
   assert.deepEqual(inspected, []);
   assert.deepEqual(collector.selection(), []);
+});
+
+test('多平台均衡显示保留互动量较低的作品，名额可回流，仍尊重最低值和总条数', async context => {
+  const { collector, cards } = fixture(context);
+  const stats = { heat: 300, heatSource: '互动' as const, likes: 300, comments: null, favorites: null };
+  cards.set('bilibili', Array.from({ length: 24 }, (_, i) => ({
+    title: 'B' + i, url: 'https://www.bilibili.com/video/BV' + i,
+    stats: { ...stats, heat: 200000 - i, heatSource: '播放' as const }
+  })));
+  cards.set('douyin', [{ title: '抖音', url: 'https://www.douyin.com/video/1', stats }]);
+  cards.set('xiaohongshu', [{ title: '小红书', url: 'https://www.xiaohongshu.com/explore/sea',
+    stats: { ...stats, heat: null, heatSource: null, likes: null } }]);
+  const rows = (await collector.search(['douyin', 'xiaohongshu', 'bilibili'], '海边')).flatMap(result => result.rows);
+  assert.ok(filterVideoResults(rows, 'heat', null, 20).every(row => row.platform === 'bilibili'));
+  const visible = filterVideoResults(rows, 'heat', null, 20, true);
+  assert.equal(visible.length, 20);
+  assert.deepEqual(visible.slice(-3).map(row => row.title), ['B17', '抖音', '小红书']);
+  assert.deepEqual(filterVideoResults(rows, 'heat', 1, 3, true).map(row => row.title), ['B0', 'B1', '抖音']);
+  assert.deepEqual(filterVideoResults(rows, 'heat', null, 1, true).map(row => row.title), ['B0']);
+});
+
+test('补读未读到视频的平台只接收本轮关键词，保留已有结果且不会重复添加', async context => {
+  assert.equal(isVideoSearchPage('douyin', 'https://www.douyin.com/search/海边?type=video', '海边'), true);
+  assert.equal(isVideoSearchPage('douyin', 'https://www.douyin.com/search/其他?keyword=海边', '海边'), false);
+  assert.equal(isVideoSearchPage('xiaohongshu', 'https://www.xiaohongshu.com/search_result/id?keyword=海边', '海边'), false);
+  const { collector, cards } = fixture(context);
+  const stats = { heat: null, heatSource: null, likes: null, comments: null, favorites: null };
+  cards.set('bilibili', [{ title: '甲', url: 'https://www.bilibili.com/video/BV02', stats }]);
+  const [first, empty] = await collector.search(['bilibili', 'douyin'], '海边');
+  assert.deepEqual(empty.rows, []);
+  cards.set('douyin', [{ title: '乙', url: 'https://www.douyin.com/video/1', stats }]);
+  await assert.rejects(collector.search(['douyin'], '旧关键词', true), /失效/);
+  await assert.rejects(collector.search(['xiaohongshu'], '海边', true), /失效/);
+  const [added] = await collector.search(['douyin'], '海边', true);
+  assert.deepEqual(collector.searchRows([first.rows[0].id, added.rows[0].id]).map(row => row.title), ['甲', '乙']);
+  assert.deepEqual((await collector.search(['douyin'], '海边', true))[0].rows, []);
+  collector.clear('douyin');
+  await assert.rejects(collector.search(['douyin'], '海边', true), /失效/);
 });
 
 test('只批量采集本次搜索勾选的作品，不混入网页锚点；搜索更新、平台重置后旧结果失效', async context => {

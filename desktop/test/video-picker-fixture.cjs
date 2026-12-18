@@ -240,7 +240,7 @@ async function verifyDownload(directory) {
   const timeout = setTimeout(() => {
     console.error('采集窗口测试超时', inspected, requested, view.state());
     app.exit(1);
-  }, 38000);
+  }, 48000);
   const { VideoPlatformRegistry } = require(path.join(directory, 'main/video-platforms.cjs'));
   const { VideoPublisherView } = require(path.join(directory, 'main/video-publisher-view.cjs'));
   const { registerVideoCollectorIpc } = require(path.join(directory, 'main/video-collector.cjs'));
@@ -589,7 +589,8 @@ async function verifyCustomPage(registry, view, window, evaluate, activate, webM
 
 async function verifySearch(registry, view, window, evaluate, activate, sample, model, webMedia) {
   const pages = {
-    douyin: `<article data-e2e="search-card-item" data-aweme-id="7461234567890123490">
+    douyin: `<div role="dialog" hidden><video></video></div>
+      <article data-e2e="search-card-item" data-aweme-id="7461234567890123490">
       <h3>夏日海边取景技巧</h3><div class="author">海风</div>
       <span class="metrics">点赞 1.2万 评论 128 收藏 500</span></article>
       <article data-video-id="7461234567890123491"><h3>海边漫步</h3><span>点赞 0</span><span hidden>评论 600</span></article>`,
@@ -597,9 +598,10 @@ async function verifySearch(registry, view, window, evaluate, activate, sample, 
       <div class="bili-video-card__info--author">山海</div><div class="bili-video-card__stats--left">
       <span class="bili-video-card__stats--item">23.5万</span><span class="bili-video-card__stats--item">998</span></div>
       <span aria-label="收藏">8,900</span></article>`,
-    xiaohongshu: `<section class="note-item"><a class="cover" href="/search_result/sea"><span class="playIcon"></span></a>
+    xiaohongshu: `<section class="note-item"><a class="cover" href="/search_result/sea"><img><span class="duration">01:25</span></a>
       <div class="title">日落时分的海边</div><div class="like-wrapper">1.5k</div><button>51 条评论</button></section>
-      <section class="note-item"><a class="cover" href="/explore/photo"><img></a><div class="title">图文笔记</div></section>`,
+      <section class="note-item"><a class="cover" href="/explore/photo"><img><svg class="duration" width="16" height="16"></svg>
+        <time datetime="2026-12-18T12:30">12:30</time></a><div class="title">图文笔记</div></section>`,
     shipinhao: '<div class="login-modal">扫码登录</div>'
   };
   const visits = [];
@@ -628,12 +630,20 @@ async function verifySearch(registry, view, window, evaluate, activate, sample, 
       }
       if (config.id === 'shipinhao') return html(pages.shipinhao);
       return html(`<form><input type="search"><button>搜索</button></form>
-        <main><article><a href="/video/123"><h3>旧的推荐</h3></a></article></main>
+        <article><a href="/video/123"><h3>旧的推荐</h3></a></article><main></main>
         <script>document.forms[0].onsubmit = event => {
           event.preventDefault();
           if (document.querySelector('input').value !== '海边') return;
-          history.pushState({}, '', '/search/海边');
-          setTimeout(() => document.querySelector('main').innerHTML = ${JSON.stringify(pages[config.id])}, 850);
+          history.pushState({}, '', '/search/海边${config.id === 'douyin' ? '?modal_id=123' : ''}');
+          setTimeout(() => {
+            const main = document.querySelector('main');
+            const root = ${config.id === 'xiaohongshu'} ? main.attachShadow({mode:'open'}) : main;
+            root.innerHTML = ${JSON.stringify(pages[config.id])};
+            if (${config.id === 'douyin'}) {
+              let next = 100;
+              setInterval(() => root.querySelector('[data-video-id]').dataset.videoId = String(++next), 200);
+            }
+          }, 850);
         };</script>`);
     });
     return partition;
@@ -658,6 +668,12 @@ async function verifySearch(registry, view, window, evaluate, activate, sample, 
     assert.match(rows[2], /日落时分的海边[\s\S]*1,551/);
     assert.doesNotMatch(rows[3], /600/);
     assert.deepEqual(visits, []);
+    const balanced = `document.querySelector('.collector-filters input[type="checkbox"]')`;
+    assert.equal(await evaluate(balanced + '.checked'), true);
+    await evaluate(balanced + '.click()');
+    assert.match(await evaluate(`document.querySelector('.collector-filters').innerText`), /显示前/);
+    await evaluate(balanced + '.click()');
+    assert.deepEqual(await table(), rows);
     const topics = () => evaluate(`document.querySelector('.collector-topics')?.innerText`);
     assert.match(await topics(), /热点选题[\s\S]*2 条相关作品/);
     assert.equal(await evaluate(`document.querySelectorAll('.collector-topics li').length`), 3);
@@ -747,6 +763,31 @@ async function verifySearch(registry, view, window, evaluate, activate, sample, 
     await activate('返回搜索结果');
     await until(() => window.contentView.children.length === 0, '点击返回搜索结果后摘除平台网页');
     assert.equal((await table()).length, 4);
+    await evaluate(`document.querySelector('.collector-table tbody tr:nth-child(2) input').click()`);
+    await activate('小红书 · 1 条');
+    await until(() => view.state().visible && view.state().platform === 'xiaohongshu', '打开小红书搜索页');
+    const listing = window.contentView.children[0].webContents;
+    await listing.executeJavaScript(`document.querySelector('main').shadowRoot.querySelector('.note-item').insertAdjacentHTML('afterend',
+      '<div class="login-modal">扫码登录</div>')`);
+    const blocked = await evaluate(`window.sydney.refreshVideoSearch('xiaohongshu', '海边')`);
+    assert.match(blocked.error, /登录/);
+    assert.deepEqual(blocked.rows, []);
+    await listing.executeJavaScript(`document.querySelector('main').shadowRoot.querySelector('.login-modal').remove();
+      history.replaceState({}, '', '/search_result?keyword=其他')`);
+    const foreign = await evaluate(`window.sydney.refreshVideoSearch('xiaohongshu', '海边')`);
+    assert.match(foreign.error, /本次关键词/);
+    await listing.executeJavaScript(`history.replaceState({}, '', '/search_result?keyword=海边')`);
+    await listing.executeJavaScript(`document.querySelector('main').shadowRoot.querySelector('.note-item').insertAdjacentHTML('afterend',
+      '<section class="note-item"><a class="cover" href="/explore/late"><span class="playIcon"></span></a><div class="title">稍后加载的视频</div></section>')`);
+    await activate('识别本页并返回');
+    await until(async () => (await table()).length === 5, '补充当前页并保留其他平台，已读作品不重复');
+    assert.match((await table()).join(' '), /稍后加载的视频/);
+    assert.equal(await evaluate(`document.querySelector('.collector-table tbody tr:nth-child(2) input').checked`), true);
+    await input('.collector-filters input[max]', '1');
+    assert.match(await evaluate(`document.querySelector('.collector-filters').innerText`), /另有 1 条已勾选/);
+    await evaluate(`document.querySelector('.collector-table thead input').click()`);
+    await input('.collector-filters input[max]', '20');
+    assert.equal(await evaluate(`document.querySelectorAll('.collector-table tbody input:checked').length`), 2);
     await evaluate(`document.querySelector('.collector-topics summary').click()`);
     await evaluate(`document.querySelector('.collector-topics details button').click()`);
     await until(() => view.state().visible && view.state().url.endsWith('/video/7461234567890123490'), '从选题打开对应的参考作品');
@@ -902,7 +943,14 @@ async function verifyXhs(registry, view, window, evaluate, sample) {
         <header></header><script>
           const root = document.querySelector('header').attachShadow({mode:'open'});
           root.innerHTML = '<div class="input-box"><div role="searchbox"><input id="search-input" aria-label="搜索"></div><button class="search-icon" style="width:30px;height:30px"></button></div>';
-          root.querySelector('button').onclick = () => history.pushState(null, '', '?keyword=' + encodeURIComponent(root.querySelector('input').value));
+          root.querySelector('button').onclick = () => {
+            const keyword = root.querySelector('input').value;
+            history.pushState(null, '', '?keyword=' + encodeURIComponent(keyword));
+            if (keyword === '再次搜索') {
+              const note = document.querySelector('.note-item');
+              note.replaceWith(note.cloneNode(true));
+            }
+          };
         </script>` : '';
     return new Response(`<!doctype html><meta charset="utf-8">${html}`, { headers: { 'content-type': 'text/html' } });
   });
@@ -918,6 +966,8 @@ async function verifyXhs(registry, view, window, evaluate, sample) {
     assert.equal(submitted.error, '');
     assert.deepEqual(submitted.rows, [], '仅地址变化时不将上一次的搜索结果当成新视频');
     assert.equal(new URL(view.state().url).searchParams.get('keyword'), '视频');
+    const [rebuilt] = await search('再次搜索');
+    assert.deepEqual(rebuilt.rows.map(row => row.title), ['视频笔记'], '新搜索重新渲染的同一作品可以再次入选');
     assert.equal(requests.length, 2);
     await evaluate('window.sydney.setVideoPicker(true)');
     const contents = window.contentView.children[0].webContents;

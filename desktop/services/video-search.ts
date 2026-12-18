@@ -21,21 +21,45 @@ export function pageBarrier(roots: ParentNode[], visible: (element: Element) => 
 
 export type SearchAttempt = { submitted?: boolean; error?: string };
 
+export function matchesSearchQuery(value: string, query: string): boolean | undefined {
+  const url = new URL(value);
+  const keywords = ['keyword', 'q', 'search_query'].flatMap(key => url.searchParams.getAll(key)).filter(Boolean);
+  const path = url.pathname.match(/^\/search\/([^/]+)\/?$/);
+  if (path && (!keywords.length || /(^|\.)douyin\.com$/.test(url.hostname))) {
+    try { keywords.push(decodeURIComponent(path[1])); } catch { return false; }
+  }
+  return keywords.length ? keywords.every(keyword => keyword === query) : undefined;
+}
+
+export function isVideoSearchPage(platform: string, value: string, query: string) {
+  if (!value || !query) return false;
+  const { pathname } = new URL(value);
+  const listing = platform === 'douyin' ? /^\/search(?:\/|$)/.test(pathname) :
+    platform === 'xiaohongshu' && /^\/(?:search_result\/?$|search\/)/.test(pathname);
+  return listing && matchesSearchQuery(value, query) === true;
+}
+
+export function searchRoots(hosts: string[]) {
+  const selector = hosts.includes('xiaohongshu.com') || hosts.includes('douyin.com') ? '*' : 'wujie-app';
+  const roots: ParentNode[] = [];
+  const addRoot = (root: ParentNode) => {
+    roots.push(root);
+    for (const element of root.querySelectorAll(selector)) {
+      if (element.shadowRoot) addRoot(element.shadowRoot);
+    }
+  };
+  addRoot(document);
+  return roots;
+}
+
 async function submitSearch(
-  keyword: string, hosts: string[], checkPage: typeof pageBarrier
+  keyword: string, hosts: string[], checkPage: typeof pageBarrier, getRoots: typeof searchRoots
 ): Promise<SearchAttempt> {
   const isXiaohongshu = hosts.includes('xiaohongshu.com');
   const allowed = () => location.protocol === 'https:' &&
     hosts.some(host => location.hostname === host || location.hostname.endsWith(`.${host}`));
   if (!allowed()) return { error: '页面已离开平台，请返回首页' };
-  const roots: ParentNode[] = [];
-  const addRoot = (root: ParentNode) => {
-    roots.push(root);
-    for (const element of root.querySelectorAll(isXiaohongshu ? '*' : 'wujie-app')) {
-      if (element.shadowRoot) addRoot(element.shadowRoot);
-    }
-  };
-  addRoot(document);
+  const roots = getRoots(hosts);
   const visible = (element: Element) => {
     const rect = element.getBoundingClientRect();
     const style = getComputedStyle(element);
@@ -116,5 +140,5 @@ async function submitSearch(
 }
 
 export function videoSearchScript(keyword: string, hosts: string[]): string {
-  return `(${submitSearch.toString()})(${JSON.stringify(keyword)}, ${JSON.stringify(hosts)}, ${pageBarrier.toString()})`;
+  return `(${submitSearch.toString()})(${JSON.stringify(keyword)}, ${JSON.stringify(hosts)}, ${pageBarrier.toString()}, ${searchRoots.toString()})`;
 }

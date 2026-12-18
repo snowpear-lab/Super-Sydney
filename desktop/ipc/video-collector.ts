@@ -50,11 +50,14 @@ export function registerVideoCollectorIpc(
     view.show(platform);
     return view.navigate(platform, { kind: 'url', value: url });
   });
-  ipcMain.handle('video-collect:search', async (_event, platforms: string[], query: string) => {
-    const search = collector.search(platforms, query);
+  const searchPlatforms = async (platforms: string[], query: string, readCurrent = false) => {
+    const search = collector.search(platforms, query, readCurrent);
     view.refreshPicker();
     try { return await search; } finally { view.refreshPicker(); }
-  });
+  };
+  ipcMain.handle('video-collect:search', (_event, platforms: string[], query: string) => searchPlatforms(platforms, query));
+  ipcMain.handle('video-collect:search:refresh', async (_event, platform: string, query: string) =>
+    (await searchPlatforms([platform], query, true))[0]);
   ipcMain.handle('video-collect:topics:summarize', async (_event, ids: string[]) =>
     summarizeVideoSearchResults(
       collector.searchRows(ids),

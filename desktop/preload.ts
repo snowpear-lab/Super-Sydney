@@ -123,6 +123,7 @@ const api: SydneyApi = {
   videoCollectionViewGo: (platform, action) => ipcRenderer.invoke('video-collect:view:go', platform, action),
   openVideoCollectionSource: (platform, url) => ipcRenderer.invoke('video-collect:view:source', platform, url),
   searchVideoPlatforms: (platforms, query) => ipcRenderer.invoke('video-collect:search', platforms, query),
+  refreshVideoSearch: (platform, query) => ipcRenderer.invoke('video-collect:search:refresh', platform, query),
   summarizeVideoTopics: ids => ipcRenderer.invoke('video-collect:topics:summarize', ids),
   setVideoPicker: enabled => ipcRenderer.invoke('video-collect:picker', enabled),
   removeVideoAnchors: ids => ipcRenderer.invoke('video-collect:remove', ids),

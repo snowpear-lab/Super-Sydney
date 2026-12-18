@@ -1587,6 +1587,7 @@ export interface SydneyApi {
   videoCollectionViewGo(platform: string, action: 'home' | 'back' | 'reload'): Promise<VideoCollectionViewState>;
   openVideoCollectionSource(platform: string, url: string): Promise<VideoCollectionViewState>;
   searchVideoPlatforms(platforms: string[], query: string): Promise<VideoSearchResult[]>;
+  refreshVideoSearch(platform: string, query: string): Promise<VideoSearchResult>;
   summarizeVideoTopics(ids: string[]): Promise<VideoTopicSummary[]>;
   collectVideoResults(ids: string[]): Promise<VideoCollectionItem[]>;
   setVideoPicker(enabled: boolean): Promise<VideoCollectionAnchor[]>;

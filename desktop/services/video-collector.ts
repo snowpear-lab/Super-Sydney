@@ -20,7 +20,7 @@ import {
 
 type CollectionBrowser = {
   confirmMediaHost?(platform: string, host: string): Promise<boolean>;
-  search(platform: string, query: string): Promise<VideoSearchPage['cards']>;
+  search(platform: string, query: string, readCurrent?: boolean): Promise<VideoSearchPage['cards']>;
   inspectCollection(platform: string, url: string, ready: string, script: string, timeout: number,
     consume: (finalUrl: string, data: CollectionPage, fetchMedia: MediaFetch) => Promise<void>, fresh?: boolean): Promise<void>;
 };
@@ -191,6 +191,7 @@ export class VideoCollector {
   private readonly checkXhsWatermark: (file: string) => Promise<boolean>;
   private readonly anchors = new Map<string, VideoCollectionAnchor>();
   private readonly searchResults = new Map<string, VideoSearchRow>();
+  private readonly searchQueries = new Map<string, string>();
   private readonly previousIds = new Map<string, string>();
   private active = false;
   private picking = false;
@@ -274,6 +275,7 @@ export class VideoCollector {
   }
 
   clear(platform: string): void {
+    this.searchQueries.delete(platform);
     for (const [id, anchor] of this.anchors) if (anchor.platform === platform) this.anchors.delete(id);
     for (const [id, row] of this.searchResults) if (row.platform === platform) this.searchResults.delete(id);
   }
@@ -336,18 +338,24 @@ export class VideoCollector {
     return [...new Set(input)].map(id => this.registry.get(id));
   }
 
-  async search(platforms: string[], query: string): Promise<VideoSearchResult[]> {
+  async search(platforms: string[], query: string, readCurrent = false): Promise<VideoSearchResult[]> {
     this.requireIdle();
     const keyword = cleanText(query, 121);
     if (!keyword || keyword.length > 120) throw new Error('请输入 1–120 个字符的关键词');
     const targets = this.platforms(platforms);
-    this.refreshPreviousIds();
-    this.searchResults.clear();
+    if (readCurrent) {
+      if (targets.length !== 1 || this.searchQueries.get(targets[0].id) !== keyword) throw new Error('搜索结果已失效，请重新搜索');
+    } else {
+      this.refreshPreviousIds();
+      this.searchResults.clear();
+      this.searchQueries.clear();
+      for (const target of targets) this.searchQueries.set(target.id, keyword);
+    }
     this.active = true;
     try {
       return await Promise.all(targets.map(async config => {
         try {
-          const cards = await this.browser.search(config.id, keyword);
+          const cards = await this.browser.search(config.id, keyword, readCurrent);
           const rows: VideoSearchRow[] = [];
           for (const card of cards) {
             const anchor = videoAnchor(config, card);

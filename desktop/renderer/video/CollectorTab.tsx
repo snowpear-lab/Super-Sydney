@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { VideoCollectionAnchor, VideoCollectionItem, VideoCollectionProgress, VideoSearchResult } from '../../shared';
+import { isVideoSearchPage } from '../../services/video-search';
 import { Icon, KeepAlive, readableError, shortTime } from '../ui';
 import { CollectionResults } from './CollectionResults';
 import type { PlatformControls } from './PlatformSettings';
@@ -36,7 +37,9 @@ export function CollectorTab({ platforms, managePlatforms, navigation, overlay, 
   const targets = platforms.filter(item => !excluded.includes(item.id)).map(item => item.id);
   const scopeLabel = !targets.length ? '选择平台' : targets.length === platforms.length ? '全部平台'
     : targets.length === 1 ? platforms.find(item => item.id === targets[0])?.label : `已选 ${targets.length} 个平台`;
-  const searchError = searched.find(item => item.platform === platform)?.error;
+  const currentResult = searched.find(item => item.platform === platform);
+  const searchError = currentResult?.error;
+  const canRefresh = currentResult && viewState?.platform === platform && isVideoSearchPage(platform, viewState.url, keyword);
   const reportError = (reason: unknown) => notify(readableError(reason));
 
   useEffect(() => {
@@ -88,13 +91,30 @@ export function CollectorTab({ platforms, managePlatforms, navigation, overlay, 
     setSearched(results);
     await enablePicker(true);
   });
+  const returnToResults = () => {
+    if (!canRefresh) return switchPane('results');
+    void run('refresh', async () => {
+      const result = await window.sydney.refreshVideoSearch(platform, keyword);
+      if (result.error) {
+        notify(result.error);
+        switchPane('results');
+        return;
+      }
+      setSearched(current => current.map(item => item.platform === platform
+        ? { ...result, rows: [...item.rows, ...result.rows] } : item));
+      switchPane('results');
+      if (!result.rows.length && !currentResult.rows.length) {
+        notify('本页没有可直接采集的作品，请在网页中点选视频锚定');
+      }
+    });
+  };
   const remove = (items: VideoCollectionAnchor[]) => void run('remove', () =>
     window.sydney.removeVideoAnchors(items.map(item => item.id)));
   const collect = (retryId?: string, resultIds?: string[]) => void run(retryId || 'collect', async () => {
     const items = retryId ? await window.sydney.retryVideoCollection(retryId)
       : resultIds ? await window.sydney.collectVideoResults(resultIds)
       : await window.sydney.collectVideoSelection(anchors.map(item => item.id));
-    if (resultIds) setChecked(items.filter(item => item.status !== 'collected').map(item => item.id));
+    if (resultIds) setChecked(current => current.filter(id => !items.some(item => item.id === id && item.status === 'collected')));
     setHistory(await window.sydney.listVideoCollection());
     const saved = items.filter(item => item.videoPath).length;
     const texts = items.filter(item => item.copyPath).length;
@@ -211,7 +231,7 @@ export function CollectorTab({ platforms, managePlatforms, navigation, overlay, 
             <button type="button" className="button button-secondary button-small" disabled={Boolean(busy) || !anchors.length}
               onClick={() => switchPane('anchors')} aria-live="polite">核对已选 {anchors.length}</button>
             {searched.length > 0 && <button type="button" className="button button-secondary button-small" disabled={Boolean(busy)}
-              onClick={() => switchPane('results')}>返回搜索结果</button>}
+              onClick={returnToResults}>{canRefresh ? '识别本页并返回' : '返回搜索结果'}</button>}
             <button type="button" className="button button-primary button-small" disabled={Boolean(busy) || !anchors.length}
               title="将已选作品的视频和可读取的文案保存到本机下载目录" onClick={() => collect()} aria-live="polite">
               {busy === 'collect' ? `正在下载 ${progress?.index ?? 1}/${progress?.total ?? anchors.length}` : '下载视频和文案'}
