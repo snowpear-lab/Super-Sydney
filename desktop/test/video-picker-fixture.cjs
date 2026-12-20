@@ -253,6 +253,7 @@ async function verifyDownload(directory) {
   const splitPage = 'https://www.douyin.com/video/7461234567890123483';
   const picture = 'https://media.douyinvod.com/picture.mp4';
   const sound = 'https://media.douyinvod.com/sound.mp4';
+  const sessionOnly = 'https://cdn.example.org/session.mp4';
   const requested = [];
   const detached = [];
   const webMedia = [];
@@ -327,6 +328,7 @@ async function verifyDownload(directory) {
   session.defaultSession.protocol.handle('https', request => {
     if (request.url.startsWith('https://cdn.example.org/')) {
       webMedia.push(request.url);
+      if (request.url === sessionOnly) return new Response(null, { status: 403 });
       return new Response(fs.readFileSync(sample), { headers: { 'content-type': 'video/mp4' } });
     }
     if (request.url === 'https://model.invalid/v1/chat/completions') {
@@ -487,7 +489,7 @@ async function verifyDownload(directory) {
   }
 }
 
-async function verifyCustomPage(registry, view, window, evaluate, activate, webMedia) {
+async function verifyCustomPage(registry, view, window, evaluate, activate, webMedia, sample) {
   const home = 'https://library.example.org/gallery';
   await activate('全部平台');
   await activate('添加 / 管理平台');
@@ -503,17 +505,25 @@ async function verifyCustomPage(registry, view, window, evaluate, activate, webM
   await until(() => registry.list().some(config => config.home === home), '添加通用网页');
   const config = registry.list().find(config => config.home === home);
   const partition = session.fromPartition(config.partition);
+  const sessionOnly = 'https://cdn.example.org/session.mp4';
   const confirmations = [];
+  const pageMedia = [];
   const original = view.confirmMediaHost;
   view.confirmMediaHost = async (platform, host) => { confirmations.push([platform,host]); return true; };
   partition.protocol.handle('https', request => {
+    if (request.url === sessionOnly) {
+      pageMedia.push(request.url);
+      return new Response(fs.readFileSync(sample), {
+        headers: { 'access-control-allow-origin': home, 'content-type': 'video/mp4' }
+      });
+    }
     if (request.url !== home) return new Response(null, { status: 404 });
     return new Response(`<!doctype html><meta charset="utf-8"><title>视频书架</title>
       <style>body {margin:0;display:flex;flex-wrap:wrap} article {width:310px} video{display:block;background:#22334a}
         a {display:block;width:180px;height:180px} img{width:180px;height:130px}</style>
       <article id="first"><video width="300" height="180" preload="none" src="https://cdn.example.org/one.mp4?temp=first"></video>
         <h2>第一条</h2><p>第一个视频的介绍</p></article>
-      <article><video width="105" height="65" preload="none" src="https://cdn.example.org/two.mp4?temp=second"></video>
+      <article><video width="105" height="65" preload="none" src="${sessionOnly}"></video>
         <h2>第二条</h2><p>第二个视频的介绍</p></article>
       <article><a href="/episodes/3"><img alt="第三条"><span class="duration">01:30</span></a></article>
       <article><a href="/news"><img alt="普通文章"></a></article>
@@ -563,7 +573,8 @@ async function verifyCustomPage(registry, view, window, evaluate, activate, webM
     assert.ok(items.every(item => item.status === 'collected' && fs.existsSync(item.videoPath)));
     assert.equal(fs.readFileSync(items[0].copyPath, 'utf8'), '第二个视频的介绍\n');
     assert.ok(!JSON.stringify(items).includes('temp='));
-    assert.deepEqual(webMedia, ['https://cdn.example.org/one.mp4?temp=first', 'https://cdn.example.org/two.mp4?temp=second']);
+    assert.deepEqual(webMedia, ['https://cdn.example.org/one.mp4?temp=first', sessionOnly]);
+    assert.deepEqual(pageMedia, [sessionOnly]);
     assert.deepEqual(confirmations, [[config.id, 'cdn.example.org']]);
     assert.ok(!registry.get(config.id).hosts.includes('cdn.example.org'));
     assert.deepEqual(registry.get(config.id).mediaHosts, ['cdn.example.org']);
@@ -791,7 +802,7 @@ async function verifySearch(registry, view, window, evaluate, activate, sample, 
     await evaluate(`document.querySelector('.collector-topics summary').click()`);
     await evaluate(`document.querySelector('.collector-topics details button').click()`);
     await until(() => view.state().visible && view.state().url.endsWith('/video/7461234567890123490'), '从选题打开对应的参考作品');
-    if (fs.existsSync(sample)) await verifyCustomPage(registry, view, window, evaluate, activate, webMedia);
+    if (fs.existsSync(sample)) await verifyCustomPage(registry, view, window, evaluate, activate, webMedia, sample);
   } finally {
     for (const partition of partitions) partition.protocol.unhandle('https');
   }

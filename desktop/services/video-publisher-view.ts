@@ -702,8 +702,32 @@ export class VideoPublisherView {
     const custom = !this.config(platform).builtin;
     const read = (finalUrl: string, data: CollectionPage, contents: WebContents) => {
       const fetchFromPage = pageMediaFetch(contents, finalUrl);
-      return consume(finalUrl, data, (media, options) => post || PLAYER_CDNS.has(platform) || media.startsWith('blob:')
-        ? fetchFromPage(media, options) : net.fetch(media, options));
+      const fetchMedia = async (media: string, options: RequestInit) => {
+        const pageOnly = post || PLAYER_CDNS.has(platform) || media.startsWith('blob:');
+        if (pageOnly) return fetchFromPage(media, options);
+        const fetchFromNetwork = () => net.fetch(media, options);
+        const usable = (response: Response) => response.ok &&
+          !/^(?:text\/html|text\/plain|application\/(?:json|xml)|text\/xml)(?:;|$)/i.test(response.headers.get('content-type') || '');
+        if (custom) {
+          try {
+            const response = await fetchFromNetwork();
+            if (usable(response) || response.status === 206) return response;
+            await response.body?.cancel();
+          } catch {
+            options.signal?.throwIfAborted();
+          }
+          return fetchFromPage(media, options);
+        }
+        try {
+          const response = await fetchFromPage(media, options);
+          if (usable(response) || response.status === 206) return response;
+          await response.body?.cancel();
+        } catch {
+          options.signal?.throwIfAborted();
+        }
+        return fetchFromNetwork();
+      };
+      return consume(finalUrl, data, fetchMedia);
     };
     const live = custom || platform === 'douyin' || platform === 'xiaohongshu' ? this.liveContents(platform) : null;
     const page = live?.getURL();
