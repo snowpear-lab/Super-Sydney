@@ -6,9 +6,9 @@ import { pageBarrier } from './video-search.ts';
 export type PlayerMedia = { urls: string[]; seconds: number; width: number; height: number };
 
 export const PLAYER_CDNS = new Map([
-  ['douyin', ['douyinvod.com']],
+  ['douyin', ['douyinvod.com', 'zjcdn.com']],
   ['xiaohongshu', ['xhscdn.com']],
-  ['bilibili', ['bilivideo.cn', 'bilivideo.com']]
+  ['bilibili', ['bilivideo.cn', 'bilivideo.com', 'upos-hz-mirrorakam.akamaized.net']]
 ]);
 
 export type CollectionPage = {
@@ -24,6 +24,9 @@ export type CollectionPage = {
   media?: string[];
   playerMedia?: PlayerMedia;
   playerPending?: boolean;
+  /** 播放器时长，用来核对网络层捕获的点播清单。 */
+  seconds?: number;
+  manifests?: string[];
 };
 
 function readDetail(check: typeof pageBarrier, identify: typeof workKey, platform: string, checkNote: boolean, playerCdns: string[], custom: boolean): CollectionPage {
@@ -154,11 +157,15 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
     (xhs || sources.size === 1) && (metadataAllowed || (bili && sameWork(pageUrl, true)));
   if (blobPlayer && video.readyState >= 2 &&
       Number.isFinite(video.duration) && video.duration > 0 && video.videoWidth && video.videoHeight) {
-    const urls = new Set<string>();
-    const entries = performance.getEntriesByType('resource') as (PerformanceResourceTiming & { contentType?: string })[];
+    // 同一轨道会从多个镜像、带不同签名重复加载，按文件归并。
+    const tracks = new Map<string, string>();
+    type Entry = Pick<PerformanceResourceTiming, 'name' | 'initiatorType' | 'responseStatus'> & { contentType?: string };
+    // 网络层的记录更全，放在后面覆盖页面自己的记录。
+    const entries: Entry[] = [...performance.getEntriesByType('resource') as PerformanceResourceTiming[],
+      ...(globalThis as { networkMedia?: Entry[] }).networkMedia ?? []];
     for (const resource of entries) {
       if (!['fetch', 'xmlhttprequest'].includes(resource.initiatorType) && !((xhs || bili) && resource.initiatorType === 'video')) continue;
-      if (![200, 206].includes(resource.responseStatus) && !((xhs || bili) && resource.responseStatus === 0)) continue;
+      if (![0, 200, 206].includes(resource.responseStatus)) continue;
       const url = absolute(resource.name);
       if (!url.startsWith('https:')) continue;
       const { hostname, pathname } = new URL(url);
@@ -166,12 +173,23 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
       if (bili && !/\.m4s$/i.test(pathname)) continue;
       if (xhs && (!/video/i.test(hostname) || /\.(?:avif|gif|jpe?g|png|webp)(?:[?#]|$)/i.test(url))) continue;
       const type = resource.contentType?.split(';')[0].trim() || '';
-      if (!/^(video|audio)\/mp4$/i.test(type) && !((xhs || bili) && (!type || type === 'application/octet-stream'))) continue;
-      urls.add(url);
-      if (urls.size > 2) break;
+      if (!/^(video|audio)\/mp4$/i.test(type) && !((xhs || bili || pathname.includes('/video/tos/')) && (!type || type === 'application/octet-stream'))) continue;
+      const file = bili ? pathname.split('/').pop()! : pathname.replace(/^\/[\da-f]{32}\/[\da-f]+(?=\/video\/)/i, '');
+      if (resource.responseStatus === 0 && tracks.has(file)) continue;
+      tracks.delete(file);
+      tracks.set(file, url);
     }
-    if (urls.size === 2 || (xhs && urls.size === 1)) {
-      playerMedia = { urls: [...urls], seconds: video.duration, width: video.videoWidth, height: video.videoHeight };
+    let urls = [...tracks.values()];
+    if (bili) {
+      // 文件名为「分集编号-序号-清晰度」，302xx 是声音。切换清晰度后取最近加载的画面；混入其他作品时不猜。
+      const files = [...tracks.keys()].reverse();
+      const picture = files.find(file => !/-302\d\d\.m4s$/i.test(file));
+      const sound = files.find(file => /-302\d\d\.m4s$/i.test(file));
+      const single = new Set(files.map(file => file.split('-')[0])).size === 1;
+      urls = single && picture && sound ? [tracks.get(picture)!, tracks.get(sound)!] : [];
+    }
+    if (urls.length === 2 || (xhs && urls.length === 1)) {
+      playerMedia = { urls, seconds: video.duration, width: video.videoWidth, height: video.videoHeight };
     }
   }
   const title = text('#detail-title, h1, .video-title, [data-e2e="video-title"]') ||
@@ -186,6 +204,7 @@ function readDetail(check: typeof pageBarrier, identify: typeof workKey, platfor
     metrics: text('.like-wrapper, [class*="stat"], [class*="play-count"], [data-e2e="video-like-count"], [class*="like-count"]').slice(0, 120),
     mediaError,
     playerMedia,
+    seconds: video && Number.isFinite(video.duration) ? video.duration : 0,
     playerPending: dynamicPlayer && (!video || (video.readyState === 0 && video.preload !== 'none') ||
       (blobPlayer && !playerMedia)),
     media: [...sources]

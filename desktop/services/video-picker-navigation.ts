@@ -12,7 +12,7 @@ export function bindPickerNavigation(contents: WebContents, platform: 'douyin' |
     const page = contents.getURL();
     if (!request || !enabled() || !isPlatformUrl(site, page) || isDetail(page)) return false;
     const path = new URL(page).pathname;
-    if (platform === 'douyin' ? !/^\/search(?:\/|$)/.test(path) : !/^\/(?:explore|search_result|user\/profile\/[\w-]+)?\/?$/.test(path)) return false;
+    if (platform === 'douyin' ? !/^\/search(?:\/|$)/.test(path) : !/^\/(?:explore|search_result(?:_ai)?|user\/profile\/[\w-]+)?\/?$/.test(path)) return false;
     pending = { request, page, deadline: Date.now() + 6000 };
     return true;
   });

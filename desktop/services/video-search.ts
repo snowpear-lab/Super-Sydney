@@ -35,7 +35,7 @@ export function isVideoSearchPage(platform: string, value: string, query: string
   if (!value || !query) return false;
   const { pathname } = new URL(value);
   const listing = platform === 'douyin' ? /^\/search(?:\/|$)/.test(pathname) :
-    platform === 'xiaohongshu' && /^\/(?:search_result\/?$|search\/)/.test(pathname);
+    platform === 'xiaohongshu' && /^\/(?:search_result(?:_ai)?\/?$|search\/)/.test(pathname);
   return listing && matchesSearchQuery(value, query) === true;
 }
 

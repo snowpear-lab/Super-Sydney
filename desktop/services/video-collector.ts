@@ -12,7 +12,7 @@ import { isXPage, xDetailScripts, xPostUrl } from './x-video.ts';
 import { hasXhsWatermark } from './xhs-video-watermark.ts';
 import {
   fetchPlayback, isPlaybackUrl, MAX_VIDEO_BYTES, mediaChunks, RestrictedPlayback, saveHlsPlayback, UnreadableBlob,
-  type ApproveMedia, type MediaFetch, type RemuxPlayback
+  type ApproveMedia, type CapturedPlayback, type MediaFetch, type RemuxPlayback
 } from './video-collection-hls.ts';
 import {
   cleanText, douyinTitleText, matchesSelectedWork, PLAYER_CDNS, videoAnchor, videoDetailScripts, type CollectionPage, type PlayerMedia
@@ -104,6 +104,7 @@ async function writeVideoFile(response: Response, type: string, temporary: strin
 }
 
 type PlaybackOptions = {
+  captured?: CapturedPlayback;
   approve?: ApproveMedia;
   hosts: string[];
   remux?: RemuxPlayback;
@@ -158,7 +159,7 @@ export async function saveCollectionVideo(url: string, base: string, fetchMedia:
           await response.body?.cancel();
           throw new Error('当前播放清单无法合并为视频文件');
         }
-        await saveHlsPlayback(response, url, options.hosts, temporary, fetchMedia, signal, options.remux, options.progress, options.approve);
+        await saveHlsPlayback(response, url, options.hosts, temporary, fetchMedia, signal, options.remux, options.progress, options.approve, options.captured);
         extension = 'mp4';
       } else extension = await writeVideoFile(response, type, temporary, signal);
     }
@@ -433,7 +434,7 @@ export class VideoCollector {
       const post = xPostUrl(anchor.url);
       const { ready, script } = post ? xDetailScripts(post) : anchor.playerKey
         ? webPlayerScripts(anchor.playerKey) : videoDetailScripts(config.id, false, !config.builtin);
-      await this.browser.inspectCollection(config.id, anchor.url, ready, script, 8500,
+      await this.browser.inspectCollection(config.id, anchor.url, ready, script, 15_000,
         async (finalUrl, data, fetchMedia) => {
           if (data?.barrier) {
             const reason = cleanText(data.barrier, 120);
@@ -475,10 +476,15 @@ export class VideoCollector {
               this.registry.rememberMediaHost(config.id, host);
               return true;
             };
-            for (const url of data.mediaError ? [] : mediaUrls(config.id, hosts, data.media, finalUrl, approve)) {
+            const media = data.mediaError ? [] : mediaUrls(config.id, hosts, data.media, finalUrl, approve);
+            const seconds = data.seconds ?? 0;
+            const manifests = data.mediaError || !(seconds > 0) ? [] :
+              mediaUrls(config.id, hosts, data.manifests, finalUrl, approve).filter(url => !media.includes(url));
+            for (const url of [...media, ...manifests]) {
               try {
                 item.videoPath = await saveCollectionVideo(url, base, fetchMedia, {
-                  hosts, remux: this.remux, progress, playerMedia, checkWatermark, approve
+                  hosts, remux: this.remux, progress, playerMedia, checkWatermark, approve,
+                  captured: manifests.includes(url) ? { seconds, single: data.manifests?.length === 1 } : undefined
                 });
                 break;
               } catch (error) {

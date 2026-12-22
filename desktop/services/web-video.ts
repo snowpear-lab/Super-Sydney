@@ -50,7 +50,7 @@ function playerInfo(entry: ReturnType<typeof webPlayers>[number]) {
   const mediaError = video.mediaKeys || video.matches('[controlslist~="nodownload" i]') ? '作品限制保存，已停止抓取视频' : '';
   return {
     playerKey, title: title.slice(0, 160), author: author?.slice(0, 80), copyText: copyText?.slice(0, 12000),
-    mediaError, media: mediaError ? [] : media
+    mediaError, media: mediaError ? [] : media, seconds: Number.isFinite(video.duration) ? video.duration : 0
   };
 }
 

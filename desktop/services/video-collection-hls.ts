@@ -5,6 +5,8 @@ import { isMediaHost } from './video-platforms.ts';
 import type { PlayerMedia } from './video-collection-dom.ts';
 
 export type MediaFetch = (url: string, options: RequestInit) => Promise<Response>;
+/** 从网络层捕获的清单没有页面声明归属，要用播放器时长核对。 */
+export type CapturedPlayback = { seconds: number; single: boolean };
 export type PlayerFiles = Omit<PlayerMedia, 'urls'> & { second?: string };
 export type RemuxPlayback = (source: string, format: 'mov' | 'mpegts', target: string, player?: PlayerFiles) => Promise<void>;
 export const MAX_VIDEO_BYTES = 512 * 1024 * 1024;
@@ -135,7 +137,8 @@ async function readPlaylist(response: Response, base: string, hosts: string[], a
 
 export async function saveHlsPlayback(
   response: Response, url: string, hosts: string[], target: string, fetchMedia: MediaFetch, signal: AbortSignal,
-  remux: RemuxPlayback, progress?: (completed: number, total: number) => void, approve?: ApproveMedia
+  remux: RemuxPlayback, progress?: (completed: number, total: number) => void, approve?: ApproveMedia,
+  captured?: CapturedPlayback
 ): Promise<void> {
   const master = await readPlaylist(response, url, hosts, approve);
   const track = async (source: string) => {
@@ -146,6 +149,11 @@ export async function saveHlsPlayback(
   const variant = master.variant;
   const video = variant ? await track(variant.url) : master;
   const audio = variant?.audio ? await track(variant.audio) : undefined;
+  if (captured) {
+    if (Math.abs(video.seconds - captured.seconds) > 0.5) throw new Error('捕获的播放清单与所选视频时长不一致');
+    // 加载过多个清单时，子清单可能只有画面，不能单独当成片。
+    if (!variant && !captured.single) throw new Error('捕获的播放清单可能缺少声音，请打开原作核对');
+  }
   if (audio && (!video.init || !audio.init || !variant?.width || !variant.height ||
       !(video.seconds > 0 && audio.seconds > 0 && Math.abs(video.seconds - audio.seconds) <= 1))) {
     throw new Error('未能确认点播音视频轨道的格式或时长');

@@ -85,7 +85,8 @@ function findPicks(state: SearchPlatform, roots: ParentNode[], searching = false
     if (!picks.has(key)) picks.set(key, { ...pick, title: title.slice(0, 160) });
   };
   const activeId = state.platform === 'douyin' && douyinVideoId(location.href);
-  const douyinSearch = state.platform === 'douyin' && /^\/search(?:\/|$)/.test(location.pathname);
+  const douyin = state.platform === 'douyin';
+  const douyinSearch = douyin && /^\/search(?:\/|$)/.test(location.pathname);
   for (const root of roots) {
     if (isXPage(location.href)) {
       for (const post of xVideoPosts(root, xPostUrl)) {
@@ -104,7 +105,7 @@ function findPicks(state: SearchPlatform, roots: ParentNode[], searching = false
         add(pick);
       }
     }
-    if (activeId || douyinSearch) {
+    if (douyin) {
       // 搜索页可能预挂载弹层播放器，不能因此跳过整页卡片。
       if (searching && !douyinSearch) continue;
       if (!searching && (activeId || root.querySelector(`:is(${modal}) video`))) {
@@ -114,7 +115,8 @@ function findPicks(state: SearchPlatform, roots: ParentNode[], searching = false
           (activeId && players.find(video => !video.closest(`${resultSelector}, li, [role="listitem"]`)));
         if (player) {
           const dialog = player.closest<HTMLElement>(modal);
-          const id = activeId || (dialog && douyinCardId(dialog, player));
+          const id = activeId || dialog?.getAttribute('data-e2e-vid')?.match(/^\d{15,20}$/)?.[0] ||
+            (dialog && douyinCardId(dialog, player));
           if (!id) continue;
           add({
             surface: player, url: `https://www.douyin.com/video/${id}`,
@@ -130,12 +132,14 @@ function findPicks(state: SearchPlatform, roots: ParentNode[], searching = false
           add(card);
           continue;
         }
+        // 点击封面取链接只用于搜索页，其他列表只收已带作品编号的卡片。
+        if (!douyinSearch) continue;
         const cached = resolved.get(card.surface);
         const url = cached?.signature === signature(card) ? cached.url : covers.get(coverKey(card));
         if (url) add({ ...card, url });
         else picks.set(card.surface, card);
       }
-      continue;
+      if (douyinSearch) continue;
     }
     const xhs = state.platform === 'xiaohongshu';
     if (xhs && workKey(state.platform, location.href, true)) {
@@ -166,7 +170,7 @@ function findPicks(state: SearchPlatform, roots: ParentNode[], searching = false
           surface.querySelectorAll('a[href]').length === 1))) continue;
       } else if (!xhs && !link.matches(detailLink) && (searching || surface.querySelector(detailLink))) continue;
       if (state.platform === 'douyin' && !/\/video\/[\w-]+|[?&]modal_id=[\w-]+/.test(link.href)) continue;
-      if (state.platform === 'bilibili' && !/^\/video\/[\w-]+/.test(link.pathname)) continue;
+      if (state.platform === 'bilibili' && !workKey(state.platform, link.href, true)) continue;
       const links = cards.get(surface) ?? new Map<string, HTMLAnchorElement>();
       const previous = links.get(key);
       if (!previous || (xhs && link.search && (!previous.search || link.matches('a.cover')))) links.set(key, link);
@@ -184,7 +188,7 @@ function findPicks(state: SearchPlatform, roots: ParentNode[], searching = false
         add({ surface, url: link.href, title: title || (xhs ? '小红书视频笔记' : ''), checkNote });
       }
     }
-    if (searching || state.custom) continue;
+    if (searching || state.custom || douyin) continue;
     if (xhs) {
       for (const surface of root.querySelectorAll<HTMLElement>(xhsCard)) {
         if (cards.has(surface) || surface.closest(ignore) || surface.querySelector(xhsCard) || !inFrame(surface)) continue;

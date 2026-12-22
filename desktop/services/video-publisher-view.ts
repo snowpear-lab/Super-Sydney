@@ -24,6 +24,7 @@ import { selectionKey, workKey } from './video-work-url';
 import { isXPage, xPostUrl } from './x-video';
 import type { MediaFetch } from './video-collection-hls';
 import { pageMediaFetch } from './video-collection-page';
+import { captureMedia, capturedManifests, withNetworkMedia } from './video-network';
 import { bindPickerNavigation } from './video-picker-navigation';
 import type { VideoSearchPage } from './video-picker-dom';
 
@@ -467,6 +468,7 @@ export class VideoPublisherView {
       ? bindPickerNavigation(contents, platform, () => this.attachedPlatform === platform && !!this.picker?.state(platform))
       : undefined;
     if (this.scope === 'video-collect') {
+      captureMedia(contents);
       contents.on('dom-ready', () => this.refreshPicker(platform));
       if (platform === 'xiaohongshu') {
         let checking = false;
@@ -727,12 +729,14 @@ export class VideoPublisherView {
         }
         return fetchFromNetwork();
       };
-      return consume(finalUrl, data, fetchMedia);
+      // 没有专用播放器规则的网页，用播放器实际加载过的点播清单补充来源。
+      const manifests = post || PLAYER_CDNS.has(platform) ? [] : capturedManifests(contents);
+      return consume(finalUrl, { ...data, manifests }, fetchMedia);
     };
     const live = custom || platform === 'douyin' || platform === 'xiaohongshu' ? this.liveContents(platform) : null;
     const page = live?.getURL();
     if (live && page && (post ? isXPage(page) : matchesSelectedWork(this.config(platform), url, page))) {
-      const data: CollectionPage | null = await live.executeJavaScriptInIsolatedWorld(1025, [{ code: script }]).catch(() => null);
+      const data: CollectionPage | null = await live.executeJavaScriptInIsolatedWorld(1025, [{ code: withNetworkMedia(live, script) }]).catch(() => null);
       const hasSource = data?.media?.some(source => source.startsWith('https:') || (custom && source.startsWith('blob:'))) ||
         (platform === 'xiaohongshu' && data?.playerMedia);
       if (data && !live.isDestroyed() && live.getURL() === page &&
@@ -754,10 +758,11 @@ export class VideoPublisherView {
     const view = createPublisherView(config);
     view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
     const contents = view.webContents;
+    if (this.scope === 'video-collect') captureMedia(contents);
     contents.setAudioMuted(true);
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     const read = (code: string, userGesture = false) => this.scope === 'video-collect'
-      ? contents.executeJavaScriptInIsolatedWorld(1025, [{ code }])
+      ? contents.executeJavaScriptInIsolatedWorld(1025, [{ code: withNetworkMedia(contents, code) }])
       : contents.executeJavaScript(code, userGesture);
     const timeout = setTimeout(() => { if (!contents.isDestroyed()) contents.stop(); }, PAGE_TIMEOUT_MS);
     try {

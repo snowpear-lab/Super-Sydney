@@ -8,6 +8,7 @@ import { VideoPlatformRegistry, isPlatformUrl } from '../services/video-platform
 import { VideoCollector, saveCollectionVideo } from '../services/video-collector.ts';
 import { videoDetailScripts, matchesSelectedWork, videoAnchor, type CollectionPage } from '../services/video-collection-dom.ts';
 import { pageMediaFetch } from '../services/video-collection-page.ts';
+import { captureMedia, capturedManifests, withNetworkMedia } from '../services/video-network.ts';
 import { RestrictedPlayback, UnreadableBlob } from '../services/video-collection-hls.ts';
 import { isVideoSearchPage, videoSearchScript } from '../services/video-search.ts';
 import { filterVideoResults } from '../services/video-search-stats.ts';
@@ -246,6 +247,16 @@ test('仅在确认作品的独立动态播放器中匹配 MP4，去重范围请�
   assert.deepEqual([...data.playerMedia.urls], [picture, sound]);
   assert.deepEqual([...data.media], [player.currentSrc]);
   assert.equal(data.playerMedia.seconds, player.duration);
+  const signed = (key: string, file: string) => `https://v5-dy.zjcdn.com/${key.repeat(32)}/6b2b809e/video/tos/cn/${file}/?a=6383`;
+  const previous = entries.splice(0);
+  // 页面记录已满或尚未写入时，用网络层捕获的来源。
+  const captured = [{ ...entry }, { ...entry, name: sound }];
+  assert.deepEqual([...vm.runInNewContext(script, { ...page, networkMedia: captured }).playerMedia.urls], [picture, sound]);
+  for (const [key, file] of [['a', 'picture'], ['b', 'sound'], ['c', 'picture']]) {
+    entries.push({ name: signed(key, file), initiatorType: 'fetch', responseStatus: 0, contentType: '' });
+  }
+  assert.deepEqual([...vm.runInNewContext(script, page).playerMedia.urls], [signed('a', 'picture'), signed('b', 'sound')]);
+  entries.splice(0, entries.length, ...previous);
   entries.push({ ...entry, name: `${picture}/other` });
   assert.equal(vm.runInNewContext(script, page).playerMedia, undefined);
   entries.pop();
@@ -288,6 +299,14 @@ test('B 站等待所选分集的两条动态轨道，排除嵌入页、重复范
   const data = vm.runInNewContext(script, page);
   assert.deepEqual([...data.media], [player.currentSrc]);
   assert.deepEqual([...data.playerMedia.urls], [picture, sound]);
+  const mirror = 'https://upos-hz-mirrorakam.akamaized.net/123-1-30280.m4s';
+  const sharper = 'https://video.bilivideo.com/123-1-30080.m4s';
+  entries.push({ ...entry, name: 'https://other.akamaized.net/123-1-30216.m4s' }, { ...entry, name: mirror },
+    { ...entry, name: sharper }, { ...entry, name: 'https://video.bilivideo.cn/123-1-30080.m4s', responseStatus: 0 });
+  assert.deepEqual([...vm.runInNewContext(script, page).playerMedia.urls], [sharper, mirror]);
+  location.pathname = '/zh-Hans/video/BV123/';
+  assert.deepEqual([...vm.runInNewContext(script, page).playerMedia.urls], [sharper, mirror]);
+  location.pathname = '/video/BV123/';
   entries.push({ ...entry, name: 'https://video.bilivideo.com/456-1-30032.m4s' });
   assert.equal(vm.runInNewContext(script, page).playerMedia, undefined);
   entries.pop();
@@ -331,7 +350,7 @@ test('小红书详情页识别同页动态视频 CDN 资源并保留音画下载
     }
   };
   const { script, ready } = videoDetailScripts('xiaohongshu');
-  for (const prefix of ['explore', 'search_result', 'user/profile/owner', 'discovery/item']) {
+  for (const prefix of ['explore', 'search_result', 'search_result_ai', 'user/profile/owner', 'discovery/item']) {
     location.pathname = `/${prefix}/6b197bf00000000009018412`;
     assert.equal(vm.runInNewContext(ready, page), true);
     const data = vm.runInNewContext(script, page);
@@ -468,6 +487,9 @@ test('小红书搜索兼容 Shadow DOM 和 textarea 搜索框，并识别安全�
 
 test('作品详情只接受同一作品，拒绝重定向的推荐视频和不同分集', context => {
   const { registry } = environment(context);
+  const localized = 'https://www.bilibili.com/zh-Hans/video/BV123/';
+  assert.ok(matchesSelectedWork(registry.get('bilibili'), 'https://www.bilibili.com/video/BV123', localized));
+  assert.ok(!matchesSelectedWork(registry.get('bilibili'), 'https://www.bilibili.com/video/BV456', localized));
   const original = 'https://www.douyin.com/video/123';
   const matches = (url: string) => matchesSelectedWork(registry.get('douyin'), original, url);
   assert.ok(matches('https://www.douyin.com/search/abc?modal_id=123'));
@@ -569,6 +591,86 @@ test('自定义网页的 HLS 分片跨域先确认，拒绝时不请求分片或
   assert.deepEqual(fs.readdirSync(directory), []);
 });
 
+test('网络层只记录本页面已返回的媒体，换页清空，主清单保持在前', () => {
+  let respond = (_details: object) => {};
+  let requests = 0;
+  const webRequest = { onResponseStarted: (_filter: object, listener: typeof respond) => { respond = listener; requests++; } };
+  const page = (id: number) => {
+    const events = new Map<string, (details?: object) => void>();
+    const on = (name: string, listener: () => void) => events.set(name, listener);
+    return { events, contents: { id, on, once: on, session: { webRequest } } as unknown as Parameters<typeof captureMedia>[0] };
+  };
+  const [first, second] = [page(901), page(902)];
+  captureMedia(first.contents);
+  captureMedia(second.contents);
+  assert.equal(requests, 2);
+  const load = (url: string, type: string, statusCode = 200, webContentsId = 901) => respond({
+    url, statusCode, webContentsId, resourceType: 'xhr', responseHeaders: { 'Content-Type': [type] }
+  });
+  const main = 'https://cdn.example.org/main.m3u8?token=1';
+  const child = 'https://cdn.example.org/720';
+  load(main, 'application/vnd.apple.mpegurl');
+  load(child, 'application/x-mpegURL; charset=utf-8');
+  load(main, 'application/vnd.apple.mpegurl');
+  load('https://cdn.example.org/denied.m3u8', 'application/vnd.apple.mpegurl', 403);
+  load('https://cdn.example.org/api', 'application/json');
+  load('https://cdn.example.org/other.m3u8', 'application/vnd.apple.mpegurl', 200, 902);
+  for (let index = 0; index < 500; index++) load(`https://cdn.example.org/${index}.m4s`, 'video/mp4', 206);
+  assert.deepEqual(capturedManifests(first.contents), [main, child]);
+  assert.deepEqual(capturedManifests(second.contents), ['https://cdn.example.org/other.m3u8']);
+  const media = vm.runInNewContext(withNetworkMedia(first.contents, 'networkMedia'), {});
+  assert.equal(media.length, 400);
+  assert.deepEqual({ ...media.at(-1) }, {
+    name: 'https://cdn.example.org/499.m4s', initiatorType: 'fetch', responseStatus: 206, contentType: 'video/mp4'
+  });
+  first.events.get('did-start-navigation')?.({ isMainFrame: true, isSameDocument: true });
+  assert.equal(capturedManifests(first.contents).length, 2);
+  first.events.get('did-start-navigation')?.({ isMainFrame: true, isSameDocument: false });
+  assert.deepEqual(capturedManifests(first.contents), []);
+  second.events.get('destroyed')?.();
+  assert.deepEqual(capturedManifests(second.contents), []);
+});
+
+test('网页播放器只给出 Blob 时用捕获的点播清单下载，时长不符或可能缺声音时不保存', async context => {
+  const { directory, registry } = environment(context);
+  const platform = registry.save(input);
+  const page = 'https://www.example.com/watch/1';
+  const origin = 'https://media.example.com';
+  const files = new Map([
+    [`${origin}/ad.m3u8`, '#EXTM3U\n#EXTINF:5,\nad.ts\n#EXT-X-ENDLIST'],
+    [`${origin}/main.m3u8`, '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100\nlist.m3u8'],
+    [`${origin}/list.m3u8`, '#EXTM3U\n#EXTINF:12,\na.ts\n#EXT-X-ENDLIST'],
+    [`${origin}/a.ts`, 'part']
+  ]);
+  let manifests: string[] = [];
+  const calls: string[] = [];
+  const collector = new VideoCollector(directory, registry, {
+    async search() { return []; },
+    async inspectCollection(_platform, url, _ready, _script, _timeout, consume) {
+      await consume(url, { title: '网页视频', copyText: '文案', media: ['blob:https://www.example.com/player'], seconds: 12.1, manifests },
+        async source => {
+          calls.push(source);
+          if (source.startsWith('blob:')) throw new UnreadableBlob('播放器未提供可读取的完整音画');
+          return new Response(files.get(source), { headers: { 'content-type': source.endsWith('.ts') ? 'video/mp2t' : 'application/x-mpegurl' } });
+        });
+    }
+  }, directory, async (_source, _format, target) => fs.writeFileSync(target, mediaFile()));
+  collector.setPicker(true);
+  collector.toggle(platform.id, { title: '网页视频', url: page });
+  const [{ id }] = collector.selection();
+  const run = async (names: string[]) => {
+    manifests = names.map(name => `${origin}/${name}`);
+    calls.length = 0;
+    return (await collector.collect([id], () => {}))[0];
+  };
+  assert.match((await run(['ad.m3u8'])).error, /时长不一致/);
+  assert.match((await run(['ad.m3u8', 'list.m3u8'])).error, /缺少声音/);
+  assert.ok(!calls.some(url => url.endsWith('.ts')));
+  const saved = await run(['ad.m3u8', 'main.m3u8', 'list.m3u8']);
+  assert.equal(saved.status, 'collected', saved.error);
+  assert.equal(calls.at(-1), `${origin}/a.ts`);
+});
+
 test('搜索列表跨平台去重，按指标降序取前 N 条，未知值不参与最低值筛选', async context => {
   const { collector, cards, inspected } = fixture(context);
   const stats = { heat: 152, heatSource: '互动' as const, likes: 100, comments: 52, favorites: null };
@@ -614,6 +716,7 @@ test('多平台均衡显示保留互动量较低的作品，名额可回流，�
 test('补读未读到视频的平台只接收本轮关键词，保留已有结果且不会重复添加', async context => {
   assert.equal(isVideoSearchPage('douyin', 'https://www.douyin.com/search/海边?type=video', '海边'), true);
   assert.equal(isVideoSearchPage('douyin', 'https://www.douyin.com/search/其他?keyword=海边', '海边'), false);
+  assert.equal(isVideoSearchPage('xiaohongshu', 'https://www.xiaohongshu.com/search_result_ai?keyword=海边', '海边'), true);
   assert.equal(isVideoSearchPage('xiaohongshu', 'https://www.xiaohongshu.com/search_result/id?keyword=海边', '海边'), false);
   const { collector, cards } = fixture(context);
   const stats = { heat: null, heatSource: null, likes: null, comments: null, favorites: null };
